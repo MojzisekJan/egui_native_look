@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Draw the gallery's own window decoration in each look, with a rounded and shadowed libadwaita window in the GTK look, resize edges, and a switch back to the system's decorations (or `decorated` on the command line).
 - Draw libadwaita's header bar in the GTK `TitleBar`: its fill, the bold title and round minimise, maximise and close buttons with their hover, press and inactive states, measured on GNOME. Add `TitleBar::window_buttons`, `corner_radius`, `compact` and `gtk_height` for GTK's default decoration and rounded windows, and `header_bar_fill`.
 - Let every drag on `TitleBar` move the window. The window manager keeps the pointer release of a move, which left egui's drag running and made the next press start nothing.
 
