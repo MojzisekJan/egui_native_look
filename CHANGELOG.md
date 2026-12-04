@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let every drag on `TitleBar` move the window. The window manager keeps the pointer release of a move, which left egui's drag running and made the next press start nothing.
+
 - Respect AppKit non-overlay scrollbar preferences and native gutter widths on the macOS UI thread; keep scrollbar styling isolated from content.
 - Center Daybook task controls against wrapped text, preserve space for Remove, and align navigation, filters, scroll padding and editor insets with the SwiftUI reference.
 

@@ -1421,6 +1421,9 @@ impl TitleBar {
         );
         if drag.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            // The window manager takes the pointer for the move and keeps its release, so
+            // egui would think the bar still dragged and let the next press start nothing.
+            ui.ctx().stop_dragging();
         }
         if drag.double_clicked() {
             ui.ctx()
