@@ -1350,6 +1350,67 @@ fn close_cross(painter: &egui::Painter, m: egui::Pos2, colour: Color32) {
     painter.line_segment([m + egui::vec2(4.5, -4.5), m + egui::vec2(-4.5, 4.5)], s);
 }
 
+/// A move or resize the window manager is carrying out, and whether the window has lost
+/// the keyboard to it yet.
+#[derive(Clone, Copy)]
+struct WindowGrab {
+    since: f64,
+    unfocused: bool,
+}
+
+fn window_grab_id() -> egui::Id {
+    egui::Id::unique("egui_native_look::WindowGrab")
+}
+
+/// Asks the window manager to move the window with the pointer, as a drag on a title bar
+/// does. While it does, the window keeps its active colours: GNOME takes the keyboard for
+/// the move, which winit reports as a loss of focus although the window stays active.
+pub fn start_window_move(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    begin_window_grab(ctx);
+}
+
+/// Asks the window manager to resize the window from `direction` with the pointer, as a
+/// drag on a window's edge does, keeping its active colours meanwhile as
+/// [`start_window_move`] does.
+pub fn start_window_resize(ctx: &egui::Context, direction: egui::viewport::ResizeDirection) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    begin_window_grab(ctx);
+}
+
+fn begin_window_grab(ctx: &egui::Context) {
+    let since = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            window_grab_id(),
+            WindowGrab {
+                since,
+                unfocused: false,
+            },
+        )
+    });
+}
+
+/// Whether the window counts as active: focused, or out of focus only while the window
+/// manager moves or resizes it. The grab ends when the focus comes back, or after a second
+/// in which the focus never left, where the system keeps it during a move.
+pub(crate) fn window_active(ctx: &egui::Context) -> bool {
+    let (focused, now) = ctx.input(|i| (i.focused, i.time));
+    let id = window_grab_id();
+    let Some(mut grab) = ctx.data(|d| d.get_temp::<WindowGrab>(id)) else {
+        return focused;
+    };
+    if focused {
+        if grab.unfocused || now - grab.since > 1.0 {
+            ctx.data_mut(|d| d.remove::<WindowGrab>(id));
+        }
+    } else if !grab.unfocused {
+        grab.unfocused = true;
+        ctx.data_mut(|d| d.insert_temp(id, grab));
+    }
+    true
+}
+
 /// What a [`TitleBar`]'s buttons asked for; the bar itself already started a drag or
 /// toggled maximised on a double click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1467,7 +1528,7 @@ impl TitleBar {
             Sense::click_and_drag(),
         );
         if drag.drag_started_by(egui::PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            start_window_move(ui.ctx());
             // The window manager takes the pointer for the move and keeps its release, so
             // egui would think the bar still dragged and let the next press start nothing.
             ui.ctx().stop_dragging();

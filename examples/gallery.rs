@@ -649,7 +649,7 @@ fn window_edges(ui: &mut egui::Ui, window: egui::Rect, frame: egui::Rect, radius
     if let Some((_, direction, cursor)) = zones.iter().find(|(z, _, _)| z.contains(pointer)) {
         ctx.set_cursor_icon(*cursor);
         if ctx.input(|i| i.pointer.primary_pressed()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(*direction));
+            look::start_window_resize(&ctx, *direction);
         }
     }
 }

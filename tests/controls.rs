@@ -2708,6 +2708,80 @@ fn title_bar_starts_a_move_on_every_drag_although_the_release_never_arrives() {
     }
 }
 
+/// GNOME takes the keyboard while it moves a window, which egui sees as a loss of focus;
+/// the window stays active meanwhile, and only a later loss of focus makes it inactive.
+#[test]
+fn moving_the_window_keeps_it_active_until_the_focus_returns() {
+    for chosen in LOOKS {
+        let ctx = context(chosen, true);
+        let time = std::cell::Cell::new(0.0);
+        let run = |events: Vec<egui::Event>, focused: bool| {
+            time.set(time.get() + 0.1);
+            let mut active = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(340.0, 600.0),
+                    )),
+                    events,
+                    focused,
+                    time: Some(time.get()),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = look::TitleBar::new("Editor").show(
+                        ui,
+                        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 47.0)),
+                    );
+                    active = Some(look::colors(ui.ctx()).active);
+                },
+            );
+            output.textures_delta.clear();
+            active.unwrap()
+        };
+        let press = |at| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        let (start, away) = (egui::pos2(120.0, 20.0), egui::pos2(150.0, 20.0));
+        let drag = |run: &dyn Fn(Vec<egui::Event>, bool) -> bool| {
+            run(vec![egui::Event::PointerMoved(start)], true);
+            run(vec![press(start)], true);
+            run(vec![egui::Event::PointerMoved(away)], true);
+            run(
+                vec![egui::Event::PointerMoved(away + egui::vec2(10.0, 0.0))],
+                true,
+            );
+        };
+        drag(&run);
+        // The window manager has the keyboard for the move.
+        for _ in 0..30 {
+            assert!(
+                run(vec![egui::Event::PointerGone], false),
+                "{chosen}: dimmed while moved"
+            );
+        }
+        assert!(run(vec![], true), "{chosen}: inactive after the move");
+        assert!(
+            !run(vec![], false),
+            "{chosen}: active after losing the focus"
+        );
+        // A move that never takes the focus ends within a second.
+        run(vec![], true);
+        drag(&run);
+        for _ in 0..12 {
+            run(vec![], true);
+        }
+        assert!(
+            !run(vec![], false),
+            "{chosen}: a stale move kept the window active"
+        );
+    }
+}
+
 #[test]
 fn visible_spinners_request_animation_and_progress_bars_stay_sized() {
     for chosen in LOOKS {

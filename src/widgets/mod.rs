@@ -28,8 +28,10 @@ pub use form::{Form, FormUi};
 pub use list::{ListBox, ListBoxOutput, ListBoxUi};
 pub use scroll::ScrollArea;
 pub use status::{ProgressBar, Spinner};
+pub(crate) use window::window_active;
 pub use window::{
-    header_bar_fill, window_actions, window_frame, Dialog, TitleBar, ToolWindow, WindowAction,
+    header_bar_fill, start_window_move, start_window_resize, window_actions, window_frame, Dialog,
+    TitleBar, ToolWindow, WindowAction,
 };
 
 use crate::{paint, Colors, Look, Metrics};
