@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Keep a window's active colours while the window manager moves or resizes it: GNOME takes the keyboard for the move, which winit reports as a loss of focus. Add `start_window_move` and `start_window_resize`, which `TitleBar` and the gallery use.
+- Round the gallery's Windows-look window by Windows 11's 8 points and outline it in a lighter gray, without the outline while maximised.
+- Show WinUI's restore symbol on the Windows `TitleBar` maximise button while the window is maximised, and round the close button's highlight by `TitleBar::corner_radius` in a rounded window.
+- Draw the gallery's own window decoration in each look, with a rounded and shadowed libadwaita window in the GTK look, resize edges, and a switch back to the system's decorations (or `decorated` on the command line).
+- Draw libadwaita's header bar in the GTK `TitleBar`: its fill, the bold title and round minimise, maximise and close buttons with their hover, press and inactive states, measured on GNOME. Add `TitleBar::window_buttons`, `corner_radius`, `compact` and `gtk_height` for GTK's default decoration and rounded windows, and `header_bar_fill`.
+- Let every drag on `TitleBar` move the window. The window manager keeps the pointer release of a move, which left egui's drag running and made the next press start nothing.
+
 - Respect AppKit non-overlay scrollbar preferences and native gutter widths on the macOS UI thread; keep scrollbar styling isolated from content.
 - Center Daybook task controls against wrapped text, preserve space for Remove, and align navigation, filters, scroll padding and editor insets with the SwiftUI reference.
 

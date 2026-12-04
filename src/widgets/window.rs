@@ -1350,6 +1350,67 @@ fn close_cross(painter: &egui::Painter, m: egui::Pos2, colour: Color32) {
     painter.line_segment([m + egui::vec2(4.5, -4.5), m + egui::vec2(-4.5, 4.5)], s);
 }
 
+/// A move or resize the window manager is carrying out, and whether the window has lost
+/// the keyboard to it yet.
+#[derive(Clone, Copy)]
+struct WindowGrab {
+    since: f64,
+    unfocused: bool,
+}
+
+fn window_grab_id() -> egui::Id {
+    egui::Id::unique("egui_native_look::WindowGrab")
+}
+
+/// Asks the window manager to move the window with the pointer, as a drag on a title bar
+/// does. While it does, the window keeps its active colours: GNOME takes the keyboard for
+/// the move, which winit reports as a loss of focus although the window stays active.
+pub fn start_window_move(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    begin_window_grab(ctx);
+}
+
+/// Asks the window manager to resize the window from `direction` with the pointer, as a
+/// drag on a window's edge does, keeping its active colours meanwhile as
+/// [`start_window_move`] does.
+pub fn start_window_resize(ctx: &egui::Context, direction: egui::viewport::ResizeDirection) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    begin_window_grab(ctx);
+}
+
+fn begin_window_grab(ctx: &egui::Context) {
+    let since = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            window_grab_id(),
+            WindowGrab {
+                since,
+                unfocused: false,
+            },
+        )
+    });
+}
+
+/// Whether the window counts as active: focused, or out of focus only while the window
+/// manager moves or resizes it. The grab ends when the focus comes back, or after a second
+/// in which the focus never left, where the system keeps it during a move.
+pub(crate) fn window_active(ctx: &egui::Context) -> bool {
+    let (focused, now) = ctx.input(|i| (i.focused, i.time));
+    let id = window_grab_id();
+    let Some(mut grab) = ctx.data(|d| d.get_temp::<WindowGrab>(id)) else {
+        return focused;
+    };
+    if focused {
+        if grab.unfocused || now - grab.since > 1.0 {
+            ctx.data_mut(|d| d.remove::<WindowGrab>(id));
+        }
+    } else if !grab.unfocused {
+        grab.unfocused = true;
+        ctx.data_mut(|d| d.insert_temp(id, grab));
+    }
+    true
+}
+
 /// What a [`TitleBar`]'s buttons asked for; the bar itself already started a drag or
 /// toggled maximised on a double click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1365,8 +1426,10 @@ pub enum WindowAction {
 /// The title bar of a window the app draws itself (no system decorations): the title, and
 /// the look's window buttons. On macOS the system's own traffic lights stay (a window with
 /// a transparent title bar), so the bar only leaves room for them; on Windows the
-/// minimise, maximise and close buttons, close turning red; in libadwaita and elsewhere a
-/// round close button. A drag on the bar moves the window and a double click maximises it.
+/// minimise, maximise and close buttons, close turning red; in libadwaita a header bar with
+/// round window buttons (close, and minimise and maximise when [`TitleBar::window_buttons`]
+/// asks for them), dimmed while the window is inactive; elsewhere a round close button. A
+/// drag on the bar moves the window and a double click maximises it.
 ///
 /// The builder must be added to a UI or shown to have an effect.
 /// ```compile_fail
@@ -1379,6 +1442,10 @@ pub struct TitleBar {
     title: String,
     maximized: bool,
     labels: [String; 3],
+    minimize: bool,
+    maximize: bool,
+    corner_radius: f32,
+    compact: bool,
 }
 
 impl TitleBar {
@@ -1388,7 +1455,48 @@ impl TitleBar {
             title: title.into(),
             maximized: false,
             labels: ["Minimize".into(), "Maximize".into(), "Close".into()],
+            minimize: false,
+            maximize: false,
+            corner_radius: 0.0,
+            compact: false,
         }
+    }
+    /// Whether the libadwaita bar is GTK's default decoration, the bar of a window with
+    /// nothing in its title bar but the title and window buttons: 39 points high instead
+    /// of the header bar's 47, its buttons centred on it 36 points apart. Give it a rect of
+    /// [`TitleBar::gtk_height`].
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+    /// The height of libadwaita's bar: 39 points for GTK's default decoration
+    /// ([`TitleBar::compact`]), 47 for a header bar with its bottom shade.
+    pub fn gtk_height(compact: bool) -> f32 {
+        if compact {
+            39.0
+        } else {
+            47.0
+        }
+    }
+    /// Whether the libadwaita header bar shows minimise and maximise buttons beside close,
+    /// as GNOME's `button-layout` setting chooses; by default only close, GNOME's default.
+    /// The other looks keep their own buttons.
+    pub fn window_buttons(mut self, minimize: bool, maximize: bool) -> Self {
+        self.minimize = minimize;
+        self.maximize = maximize;
+        self
+    }
+    /// The rounding of the window's top corners, for a rounded window: libadwaita's header
+    /// bar rounds its fill by it, and WinUI's close button its highlight in the top right
+    /// corner. libadwaita's windows round theirs by 15 points, Windows 11's by 8. Square by
+    /// default, as a maximised window is. Non-finite or negative values keep it square.
+    pub fn corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radius = if radius.is_finite() {
+            radius.clamp(0.0, 255.0)
+        } else {
+            0.0
+        };
+        self
     }
     /// The window buttons' names, for a screen reader and under the pointer: "Minimize",
     /// "Maximize" and "Close" by default, for an app to translate.
@@ -1420,11 +1528,17 @@ impl TitleBar {
             Sense::click_and_drag(),
         );
         if drag.drag_started_by(egui::PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            start_window_move(ui.ctx());
+            // The window manager takes the pointer for the move and keeps its release, so
+            // egui would think the bar still dragged and let the next press start nothing.
+            ui.ctx().stop_dragging();
         }
         if drag.double_clicked() {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximized));
+        }
+        if x.look == Look::Gtk {
+            return self.show_header_bar(ui, rect);
         }
         let painter = ui.painter();
         let mut action = None;
@@ -1474,7 +1588,16 @@ impl TitleBar {
                     } else {
                         c.fg.gamma_multiply(0.1)
                     };
-                    ui.painter().rect_filled(r, 0.0, fill);
+                    // The close button sits in the window's corner and keeps to its rounding.
+                    let corner = CornerRadius {
+                        ne: if close {
+                            self.corner_radius.round() as u8
+                        } else {
+                            0
+                        },
+                        ..CornerRadius::ZERO
+                    };
+                    ui.painter().rect_filled(r, corner, fill);
                     if close {
                         colour = Color32::WHITE;
                     }
@@ -1486,6 +1609,34 @@ impl TitleBar {
                     WindowAction::Minimize => {
                         ui.painter()
                             .line_segment([m + egui::vec2(-5.0, 0.0), m + egui::vec2(5.0, 0.0)], s);
+                    }
+                    // Restore, while maximised: a smaller window in front of the corner of
+                    // another, behind it up and to the right.
+                    WindowAction::ToggleMaximize if self.maximized => {
+                        ui.painter().rect_stroke(
+                            Rect::from_min_max(
+                                m + egui::vec2(-5.0, -3.0),
+                                m + egui::vec2(3.0, 5.0),
+                            ),
+                            CornerRadius::same(1),
+                            s,
+                            egui::StrokeKind::Inside,
+                        );
+                        // The back window's edges that show, on the same half-pixel lines.
+                        let p = |dx: f32, dy: f32| m + egui::vec2(dx, dy);
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                p(-2.5, -3.0),
+                                p(-2.5, -4.0),
+                                p(-2.0, -4.5),
+                                p(4.0, -4.5),
+                                p(4.5, -4.0),
+                                p(4.5, 2.0),
+                                p(4.0, 2.5),
+                                p(3.0, 2.5),
+                            ],
+                            s,
+                        ));
                     }
                     WindowAction::ToggleMaximize => {
                         ui.painter().rect_stroke(
@@ -1556,6 +1707,173 @@ impl TitleBar {
             }
         }
         action
+    }
+
+    /// libadwaita's header bar: its fill, the bold title centred on the window and round
+    /// window buttons at the right, each a 24-point circle of the text colour at 10 %
+    /// (15 % under the pointer, 30 % pressed) in a 34-point button, 3 points apart (2 in
+    /// the default decoration) and 6 from the edge. An inactive window shows the bar's
+    /// contents at half opacity.
+    fn show_header_bar(self, ui: &mut Ui, rect: Rect) -> Option<WindowAction> {
+        let x = Ctx::of(ui);
+        let c = &x.c;
+        let fill = header_bar_fill(c.dark, c.active);
+        let radius = self.corner_radius.round() as u8;
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius {
+                nw: radius,
+                ne: radius,
+                sw: 0,
+                se: 0,
+            },
+            fill,
+        );
+        // libadwaita fades the contents of an inactive window's header bar to half.
+        let opacity = if c.active { 1.0 } else { 0.5 };
+        // libadwaita's `window_fg_color`: white, or rgba(0, 0, 6, 0.8) on the light scheme.
+        let fg = if c.dark {
+            c.fg
+        } else {
+            crate::lerp_color(fill, Color32::from_rgb(0, 0, 6), 0.8)
+        };
+        let ink = crate::lerp_color(fill, fg, opacity);
+        // The buttons and title centre on whole points, so the 24-point circles and their
+        // glyphs land on the pixel grid at 1x: a header bar's above its bottom shade, the
+        // default decoration's on its full height, rounding down.
+        let cy = if self.compact {
+            rect.top() + (rect.height() / 2.0).round()
+        } else {
+            rect.top() + ((rect.height() - 1.0) / 2.0).floor()
+        };
+        let target = super::target_size(ui, egui::vec2(34.0, 34.0));
+        let gap = if self.compact { 2.0 } else { 3.0 };
+        let step = target.x + gap;
+        let mut buttons = vec![(WindowAction::Close, 2)];
+        if self.maximize {
+            buttons.push((WindowAction::ToggleMaximize, 1));
+        }
+        if self.minimize {
+            buttons.push((WindowAction::Minimize, 0));
+        }
+        let reserved = 6.0 + step * buttons.len() as f32;
+        let mut action = None;
+        for (slot, (what, label)) in buttons.into_iter().enumerate() {
+            let centre = egui::pos2(rect.right() - 6.0 - 17.0 - step * slot as f32, cy).round();
+            let target = Rect::from_center_size(centre, target).intersect(rect);
+            let response = super::interact(
+                ui,
+                target,
+                ui.scope_id().with(("header-bar-button", label)),
+                Sense::click(),
+            );
+            let label = &self.labels[label];
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+            });
+            let response = super::click_response(ui, response).on_hover_text(label);
+            let strength = if response.is_pointer_button_down_on() {
+                0.3
+            } else if response.hovered() {
+                0.15
+            } else {
+                0.1
+            };
+            let painter = ui.painter();
+            painter.circle_filled(
+                centre,
+                12.0,
+                crate::lerp_color(fill, fg, strength * opacity),
+            );
+            header_bar_glyph(painter, what, self.maximized, centre, ink);
+            if response.clicked() {
+                action = Some(what);
+            }
+        }
+        let (galley, _) = super::truncated(
+            ui,
+            &self.title,
+            x.m.bold.clone(),
+            ink,
+            rect.width() - 2.0 * (reserved + 6.0),
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.center().x - galley.size().x / 2.0,
+                crate::galley_top(ui.ctx(), &galley, cy),
+            ),
+            galley,
+            ink,
+        );
+        action
+    }
+}
+
+/// libadwaita's header bar fill: `headerbar_bg_color`, and `headerbar_backdrop_color` while
+/// the window is inactive, as measured on GNOME's own windows.
+pub fn header_bar_fill(dark: bool, active: bool) -> Color32 {
+    match (dark, active) {
+        (true, true) => crate::colors::rgb(0x2e2e32),
+        (true, false) => crate::colors::rgb(0x26262a),
+        (false, true) => crate::colors::rgb(0xffffff),
+        (false, false) => crate::colors::rgb(0xfafafb),
+    }
+}
+
+/// Adwaita's 16-point window-close, -minimize, -maximize and -restore symbols at their
+/// drawn size: an 8-point cross of 2-point strokes, an 8 × 2 bar along the bottom, and an
+/// 8-point square outlined by 2 points (two overlapping ones to restore).
+fn header_bar_glyph(
+    painter: &egui::Painter,
+    what: WindowAction,
+    maximized: bool,
+    m: egui::Pos2,
+    ink: Color32,
+) {
+    let p = |dx: f32, dy: f32| m + egui::vec2(dx, dy);
+    match what {
+        WindowAction::Close => {
+            // Each stroke is the band within one point of a diagonal, cut by the square.
+            let t = std::f32::consts::SQRT_2;
+            for flip in [1.0, -1.0] {
+                let q = |dx: f32, dy: f32| p(dx * flip, dy);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        q(-4.0, -4.0),
+                        q(-4.0 + t, -4.0),
+                        q(4.0, 4.0 - t),
+                        q(4.0, 4.0),
+                        q(4.0 - t, 4.0),
+                        q(-4.0, -4.0 + t),
+                    ],
+                    ink,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        WindowAction::Minimize => {
+            painter.rect_filled(Rect::from_min_max(p(-4.0, 2.0), p(4.0, 4.0)), 0.0, ink);
+        }
+        WindowAction::ToggleMaximize if maximized => {
+            // window-restore: a smaller square in front of the corner of another.
+            let stroke = Stroke::new(1.5, ink);
+            painter.rect_stroke(
+                Rect::from_min_max(p(-4.0, -2.0), p(2.0, 4.0)),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([p(-2.0, -4.0 + 0.75), p(4.0 - 0.75, -4.0 + 0.75)], stroke);
+            painter.line_segment([p(4.0 - 0.75, -4.0 + 0.75), p(4.0 - 0.75, 2.0)], stroke);
+        }
+        WindowAction::ToggleMaximize => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(-4.0, -4.0), p(4.0, 4.0)),
+                0.0,
+                Stroke::new(2.0, ink),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 //! Every control in every look: `cargo run --example gallery [mac|windows|gtk|ios|material|plain] [light]`.
-//! The look and the scheme can be switched in the window too; `dialog` opens the dialog, `toast` shows a toast, `window` the tool window, `contrast` asks for more contrast. With `GALLERY_SHOT=file.png`
+//! The look and the scheme can be switched in the window too; `dialog` opens the dialog, `toast` shows a toast, `window` the tool window, `contrast` asks for more contrast, `decorated` keeps the system's window decorations instead of the look's title bar. With `GALLERY_SHOT=file.png`
 //! it saves its window to that file and quits. In the browser (`web/build.sh`) the same words go in the page's query: `?mac&light`.
 
 use eframe::egui;
@@ -12,7 +12,15 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "egui_native_look gallery",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 800.0]),
+            // The gallery draws its own title bar in the chosen look unless asked for the
+            // system's (`decorated`).
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1040.0, 800.0])
+                .with_min_inner_size([360.0, 240.0])
+                .with_decorations(args.iter().any(|a| a == "decorated"))
+                // See-through, so the libadwaita look can round its corners and cast its
+                // shadow; the other looks fill the whole window.
+                .with_transparent(!args.iter().any(|a| a == "decorated")),
             ..Default::default()
         },
         Box::new(move |cc| Ok(Box::new(Gallery::new(cc, &args, shot)))),
@@ -69,6 +77,11 @@ fn theme(look: look::Look) -> look::Theme {
 
 #[derive(Default)]
 struct Gallery {
+    /// Whether the gallery draws the window's title bar and edges itself (client-side).
+    csd: bool,
+    /// Whether the window was made see-through, which rounded windows need:
+    /// only when the gallery starts with its own title bar.
+    see_through: bool,
     look: usize,
     light: bool,
     on: bool,
@@ -145,6 +158,8 @@ impl Gallery {
             look::toast(&cc.egui_ctx, "Example notification");
         }
         Gallery {
+            csd: cfg!(not(target_arch = "wasm32")) && !has("decorated"),
+            see_through: cfg!(not(target_arch = "wasm32")) && !has("decorated"),
             look: LOOKS.iter().position(|l| *l == chosen).unwrap_or(0),
             light,
             shot,
@@ -219,29 +234,423 @@ impl eframe::App for Gallery {
         #[cfg(not(target_arch = "wasm32"))]
         self.save_shot(&ctx);
         look::follow_system(&ctx);
-        let compact = ui.available_width() < 960.0;
-        if !compact {
-            egui::Panel::right("more")
-                .exact_size(400.0)
-                .frame(egui::Frame::central_panel(&ctx.global_style()))
-                .show(ui, |ui| {
-                    scroll_area("more-scroll", look::touch_screen()).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
-                        self.more(ui);
-                    });
-                });
+        let window = ui.max_rect();
+        let c = look::colors(&ctx);
+        // A libadwaita or Windows 11 window that is neither maximised nor fullscreen rounds
+        // its corners, which the see-through window leaves clear; libadwaita's also casts its
+        // shadow in a margin of the window.
+        let may_round = self.csd && self.see_through && !maximized(&ctx);
+        let chosen = LOOKS[self.look];
+        let shadowed = may_round && chosen == look::Look::Gtk;
+        let radius = match chosen {
+            look::Look::Gtk if may_round => ADW_RADIUS,
+            look::Look::Windows if may_round => WIN_RADIUS,
+            _ => 0.0,
+        };
+        let frame = if shadowed {
+            window.shrink(ADW_SHADOW.len() as f32 + 1.0)
+        } else {
+            window
+        };
+        if shadowed {
+            adwaita_shadow(ui.painter(), frame, c.active);
         }
-        look::show_toasts(&ctx);
-        egui::CentralPanel::default().show(ui, |ui| {
-            scroll_area("gallery-scroll", look::touch_screen()).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
-                self.controls(ui);
-                if compact {
-                    ui.separator();
-                    self.more(ui);
-                }
+        // The panels leave their fill to this, so the window's corners can be round.
+        ui.painter()
+            .rect_filled(frame, radius, ctx.global_style().visuals.panel_fill);
+        let panel =
+            egui::Frame::central_panel(&ctx.global_style()).fill(egui::Color32::TRANSPARENT);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(frame), |ui| {
+            if self.csd {
+                self.title_bar(ui, radius);
+            }
+            let compact = ui.available_width() < 960.0;
+            if !compact {
+                egui::Panel::right("more")
+                    .exact_size(400.0)
+                    .frame(panel)
+                    .show(ui, |ui| {
+                        scroll_area("more-scroll", look::touch_screen()).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                            self.more(ui);
+                        });
+                    });
+            }
+            look::show_toasts(&ctx);
+            egui::CentralPanel::default().frame(panel).show(ui, |ui| {
+                scroll_area("gallery-scroll", look::touch_screen()).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+                    self.controls(ui);
+                    if compact {
+                        ui.separator();
+                        self.more(ui);
+                    }
+                });
             });
         });
+        if shadowed && c.dark {
+            // libadwaita's dark windows keep a faint light outline inside their edge.
+            ui.painter().rect_stroke(
+                frame,
+                radius,
+                egui::Stroke::new(1.0, egui::Color32::from_white_alpha(18)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if self.csd {
+            window_edges(ui, window, if shadowed { frame } else { window }, radius);
+        }
+    }
+
+    // The window is see-through where nothing is drawn: libadwaita's shadow margin.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+/// Whether the window fills the screen or its work area, where it has no rounding,
+/// shadow or resize edges.
+fn maximized(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    })
+}
+
+/// The rounding of a libadwaita window's corners, as measured on GNOME's own windows.
+const ADW_RADIUS: f32 = 15.0;
+
+/// The rounding of a Windows 11 window's corners (DWM's `DWMWCP_ROUND`).
+const WIN_RADIUS: f32 = 8.0;
+
+/// The opacity of a libadwaita window's shadow, pixel by pixel outwards from its edge, in
+/// an active and an inactive window, read from GNOME's own windows at 1x.
+const ADW_SHADOW: [u8; 21] = [
+    55, 39, 34, 28, 24, 20, 17, 14, 12, 10, 8, 7, 5, 4, 3, 3, 2, 1, 1, 1, 1,
+];
+const ADW_SHADOW_INACTIVE: [u8; 21] = [
+    29, 15, 14, 13, 11, 9, 8, 6, 5, 4, 3, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+];
+
+/// The points round `rect` with its corners rounded by `radius`, the same number for any
+/// radius so that two outlines can be joined point to point.
+fn rounded_outline(rect: egui::Rect, radius: f32) -> Vec<egui::Pos2> {
+    const STEPS: usize = 16;
+    let r = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let corners = [
+        (egui::pos2(rect.right() - r, rect.top() + r), -90.0_f32),
+        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0),
+        (egui::pos2(rect.left() + r, rect.bottom() - r), 90.0),
+        (egui::pos2(rect.left() + r, rect.top() + r), 180.0),
+    ];
+    let mut points = Vec::with_capacity(4 * (STEPS + 1));
+    for (centre, start) in corners {
+        for step in 0..=STEPS {
+            let angle = (start + 90.0 * step as f32 / STEPS as f32).to_radians();
+            points.push(centre + r * egui::vec2(angle.cos(), angle.sin()));
+        }
+    }
+    points
+}
+
+/// libadwaita's window shadow round `window`: a mesh of rounded outlines, one through each
+/// row of pixels outside the edge with that row's measured opacity, so the pixels between
+/// take exactly the measured values.
+fn adwaita_shadow(painter: &egui::Painter, window: egui::Rect, active: bool) {
+    let table = if active {
+        &ADW_SHADOW
+    } else {
+        &ADW_SHADOW_INACTIVE
+    };
+    let mut mesh = egui::Mesh::default();
+    // The first outline sits on the edge, under the window, then one through each row's
+    // pixel centres, and a last, clear one beyond.
+    let mut rings: Vec<(f32, u8)> = vec![(0.0, table[0])];
+    rings.extend(table.iter().enumerate().map(|(i, a)| (i as f32 + 0.5, *a)));
+    rings.push((table.len() as f32 + 0.5, 0));
+    let mut previous: Option<u32> = None;
+    for (offset, alpha) in rings {
+        let outline = rounded_outline(window.expand(offset), ADW_RADIUS + offset);
+        let start = mesh.vertices.len() as u32;
+        for point in &outline {
+            mesh.colored_vertex(*point, egui::Color32::from_black_alpha(alpha));
+        }
+        if let Some(inner) = previous {
+            let n = outline.len() as u32;
+            for i in 0..n {
+                let j = (i + 1) % n;
+                mesh.add_triangle(inner + i, inner + j, start + i);
+                mesh.add_triangle(inner + j, start + j, start + i);
+            }
+        }
+        previous = Some(start);
+    }
+    painter.add(mesh);
+}
+
+/// The title bar's height in each look: macOS's 28, WinUI's 32, GTK's 39-point default
+/// decoration, and 44 for the looks whose systems have no window title bar.
+fn title_bar_height(chosen: look::Look) -> f32 {
+    match chosen {
+        look::Look::Mac => 28.0,
+        look::Look::Windows => 32.0,
+        // GTK's default decoration: the gallery's bar holds only the title and buttons.
+        look::Look::Gtk => look::TitleBar::gtk_height(true),
+        _ => 44.0,
+    }
+}
+
+impl Gallery {
+    /// The window's title bar, drawn by the gallery in the chosen look, its top corners
+    /// rounded by `radius` as the window's.
+    fn title_bar(&self, ui: &mut egui::Ui, radius: f32) {
+        let ctx = ui.ctx().clone();
+        let chosen = LOOKS[self.look];
+        let c = look::colors(&ctx);
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let height = title_bar_height(chosen).max(if look::touch_screen() { 48.0 } else { 0.0 });
+        // libadwaita's header bar has its own fill and no line; neither has WinUI's.
+        let separator = !matches!(chosen, look::Look::Windows | look::Look::Gtk);
+        let fill = if chosen == look::Look::Gtk {
+            egui::Color32::TRANSPARENT
+        } else {
+            c.bg
+        };
+        egui::Panel::top("csd-title-bar")
+            .exact_size(height)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(fill)
+                    .corner_radius(egui::CornerRadius {
+                        nw: radius as u8,
+                        ne: radius as u8,
+                        sw: 0,
+                        se: 0,
+                    }),
+            )
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let action = look::TitleBar::new("egui_native_look gallery")
+                    .maximized(maximized)
+                    // GNOME's own layout here: minimise, maximise and close.
+                    .window_buttons(true, true)
+                    .corner_radius(radius)
+                    .compact(true)
+                    .show(ui, rect);
+                // On a Mac the system keeps its traffic lights over an app's own title bar;
+                // elsewhere the gallery draws them, as the Mac look would show them.
+                let action = if chosen == look::Look::Mac {
+                    traffic_lights(ui, rect, c.active, c.dark).or(action)
+                } else {
+                    action
+                };
+                if separator {
+                    ui.painter().hline(
+                        rect.x_range(),
+                        rect.bottom() - 0.5,
+                        egui::Stroke::new(1.0, c.border),
+                    );
+                }
+                match action {
+                    Some(look::WindowAction::Close) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    Some(look::WindowAction::Minimize) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    Some(look::WindowAction::ToggleMaximize) => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    None => {}
+                }
+            });
+    }
+}
+
+/// macOS's close, minimise and zoom buttons at the left of `rect`, grey in an inactive
+/// window, showing their glyphs while the pointer is over the group.
+fn traffic_lights(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    active: bool,
+    dark: bool,
+) -> Option<look::WindowAction> {
+    use look::WindowAction::{Close, Minimize, ToggleMaximize};
+    let buttons = [
+        (Close, "Close", 0xff5f57, 0xe0443e),
+        (Minimize, "Minimize", 0xfebc2e, 0xdea123),
+        (ToggleMaximize, "Zoom", 0x28c840, 0x1aab29),
+    ];
+    let rgb = |v: u32| egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let group = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 6.0, rect.center().y - 10.0),
+        egui::vec2(56.0, 20.0),
+    );
+    let hovered = ui.rect_contains_pointer(group);
+    let mut action = None;
+    for (i, (what, label, fill, edge)) in buttons.into_iter().enumerate() {
+        let centre = egui::pos2(rect.left() + 14.0 + 20.0 * i as f32, rect.center().y);
+        let r = egui::Rect::from_center_size(centre, egui::vec2(16.0, 16.0));
+        let response = ui
+            .interact(
+                r,
+                ui.scope_id().with(("traffic-light", i)),
+                egui::Sense::click(),
+            )
+            .on_hover_text(label);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let (fill, edge) = if active || hovered {
+            (rgb(fill), rgb(edge))
+        } else if dark {
+            (rgb(0x4d4d4d), rgb(0x4d4d4d))
+        } else {
+            (rgb(0xcfcfcf), rgb(0xbdbdbd))
+        };
+        let fill = if response.is_pointer_button_down_on() {
+            fill.lerp_to_gamma(egui::Color32::BLACK, 0.2)
+        } else {
+            fill
+        };
+        let painter = ui.painter();
+        painter.circle(centre, 6.0, fill, egui::Stroke::new(0.5, edge));
+        if hovered {
+            let glyph = egui::Stroke::new(1.2, egui::Color32::from_black_alpha(150));
+            let d = 2.8;
+            match what {
+                Close => {
+                    painter.line_segment(
+                        [centre - egui::vec2(d, d), centre + egui::vec2(d, d)],
+                        glyph,
+                    );
+                    painter.line_segment(
+                        [centre + egui::vec2(-d, d), centre + egui::vec2(d, -d)],
+                        glyph,
+                    );
+                }
+                Minimize => {
+                    painter.line_segment(
+                        [
+                            centre - egui::vec2(d + 0.5, 0.0),
+                            centre + egui::vec2(d + 0.5, 0.0),
+                        ],
+                        glyph,
+                    );
+                }
+                ToggleMaximize => {
+                    let k = egui::Color32::from_black_alpha(150);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            centre + egui::vec2(-3.2, -3.2),
+                            centre + egui::vec2(1.6, -3.2),
+                            centre + egui::vec2(-3.2, 1.6),
+                        ],
+                        k,
+                        egui::Stroke::NONE,
+                    ));
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            centre + egui::vec2(3.2, 3.2),
+                            centre + egui::vec2(-1.6, 3.2),
+                            centre + egui::vec2(3.2, -1.6),
+                        ],
+                        k,
+                        egui::Stroke::NONE,
+                    ));
+                }
+            }
+        }
+        if response.clicked() {
+            action = Some(what);
+        }
+    }
+    action
+}
+
+/// The edges of an undecorated window, unless it is maximised: strips that resize it when
+/// dragged, in the shadow round `frame` where it has one, else along the inside of `window`,
+/// outlined by a hairline rounded by `radius`.
+fn window_edges(ui: &mut egui::Ui, window: egui::Rect, frame: egui::Rect, radius: f32) {
+    use egui::viewport::ResizeDirection as D;
+    use egui::CursorIcon as C;
+    let ctx = ui.ctx().clone();
+    if maximized(&ctx) {
+        return;
+    }
+    let c = look::colors(&ctx);
+    // A window with a shadow resizes from its shadow, as GTK's do; a square one from a strip
+    // inside its edge, outlined.
+    let inset = frame.left() - window.left();
+    if inset == 0.0 {
+        // Windows 11 outlines its windows in a gray lighter than its dark backgrounds and
+        // darker than its light ones; the other looks in their separator colour.
+        let outline = if look::look(&ctx) == look::Look::Windows {
+            egui::Color32::from_gray(128).gamma_multiply(0.3)
+        } else {
+            c.border
+        };
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("csd-edge"),
+        ))
+        .rect_stroke(
+            window,
+            radius,
+            egui::Stroke::new(1.0, outline),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let edge = if inset > 0.0 { inset } else { 5.0 };
+    let corner = if inset > 0.0 {
+        inset + ADW_RADIUS
+    } else {
+        14.0
+    };
+    let (l, r, t, b) = (window.left(), window.right(), window.top(), window.bottom());
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+    };
+    // Corners first, so they win over the sides they overlap.
+    let zones = [
+        (
+            rect(l, t, l + corner, t + corner),
+            D::NorthWest,
+            C::ResizeNorthWest,
+        ),
+        (
+            rect(r - corner, t, r, t + corner),
+            D::NorthEast,
+            C::ResizeNorthEast,
+        ),
+        (
+            rect(l, b - corner, l + corner, b),
+            D::SouthWest,
+            C::ResizeSouthWest,
+        ),
+        (
+            rect(r - corner, b - corner, r, b),
+            D::SouthEast,
+            C::ResizeSouthEast,
+        ),
+        (rect(l, t, r, t + edge), D::North, C::ResizeNorth),
+        (rect(l, b - edge, r, b), D::South, C::ResizeSouth),
+        (rect(l, t, l + edge, b), D::West, C::ResizeWest),
+        (rect(r - edge, t, r, b), D::East, C::ResizeEast),
+    ];
+    let pointer = ctx.input(|i| i.pointer.hover_pos());
+    let Some(pointer) = pointer else { return };
+    // Corners take only the outer edge strip of their square, so a window button near a
+    // corner stays clickable.
+    let near_edge =
+        |p: egui::Pos2| p.x < l + edge || p.x > r - edge || p.y < t + edge || p.y > b - edge;
+    if !near_edge(pointer) {
+        return;
+    }
+    if let Some((_, direction, cursor)) = zones.iter().find(|(z, _, _)| z.contains(pointer)) {
+        ctx.set_cursor_icon(*cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            look::start_window_resize(&ctx, *direction);
+        }
     }
 }
 
@@ -279,6 +688,17 @@ impl Gallery {
                 });
             }
             ui.label("Light");
+        });
+        // The window's own title bar or the system's, switched while the gallery runs.
+        #[cfg(not(target_arch = "wasm32"))]
+        ui.horizontal(|ui| {
+            if ui
+                .add(look::Switch::new(&mut self.csd).accessible_label("Custom title bar"))
+                .changed()
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!self.csd));
+            }
+            ui.label("Custom title bar");
         });
         ui.heading(LOOKS[self.look].label());
         responsive_row(ui, |ui| {
