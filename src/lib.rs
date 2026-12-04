@@ -697,7 +697,7 @@ impl Resolved {
         } else {
             self.light
         };
-        if ctx.input(|input| input.focused) {
+        if crate::widgets::window_active(ctx) {
             colors
         } else {
             colors.inactive(self.theme.look)

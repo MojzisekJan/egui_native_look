@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep a window's active colours while the window manager moves or resizes it: GNOME takes the keyboard for the move, which winit reports as a loss of focus. Add `start_window_move` and `start_window_resize`, which `TitleBar` and the gallery use.
 - Round the gallery's Windows-look window by Windows 11's 8 points and outline it in a lighter gray, without the outline while maximised.
 - Show WinUI's restore symbol on the Windows `TitleBar` maximise button while the window is maximised, and round the close button's highlight by `TitleBar::corner_radius` in a rounded window.
 - Draw the gallery's own window decoration in each look, with a rounded and shadowed libadwaita window in the GTK look, resize edges, and a switch back to the system's decorations (or `decorated` on the command line).
