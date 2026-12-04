@@ -1365,8 +1365,10 @@ pub enum WindowAction {
 /// The title bar of a window the app draws itself (no system decorations): the title, and
 /// the look's window buttons. On macOS the system's own traffic lights stay (a window with
 /// a transparent title bar), so the bar only leaves room for them; on Windows the
-/// minimise, maximise and close buttons, close turning red; in libadwaita and elsewhere a
-/// round close button. A drag on the bar moves the window and a double click maximises it.
+/// minimise, maximise and close buttons, close turning red; in libadwaita a header bar with
+/// round window buttons (close, and minimise and maximise when [`TitleBar::window_buttons`]
+/// asks for them), dimmed while the window is inactive; elsewhere a round close button. A
+/// drag on the bar moves the window and a double click maximises it.
 ///
 /// The builder must be added to a UI or shown to have an effect.
 /// ```compile_fail
@@ -1379,6 +1381,10 @@ pub struct TitleBar {
     title: String,
     maximized: bool,
     labels: [String; 3],
+    minimize: bool,
+    maximize: bool,
+    corner_radius: f32,
+    compact: bool,
 }
 
 impl TitleBar {
@@ -1388,7 +1394,47 @@ impl TitleBar {
             title: title.into(),
             maximized: false,
             labels: ["Minimize".into(), "Maximize".into(), "Close".into()],
+            minimize: false,
+            maximize: false,
+            corner_radius: 0.0,
+            compact: false,
         }
+    }
+    /// Whether the libadwaita bar is GTK's default decoration, the bar of a window with
+    /// nothing in its title bar but the title and window buttons: 39 points high instead
+    /// of the header bar's 47, its buttons centred on it 36 points apart. Give it a rect of
+    /// [`TitleBar::gtk_height`].
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+    /// The height of libadwaita's bar: 39 points for GTK's default decoration
+    /// ([`TitleBar::compact`]), 47 for a header bar with its bottom shade.
+    pub fn gtk_height(compact: bool) -> f32 {
+        if compact {
+            39.0
+        } else {
+            47.0
+        }
+    }
+    /// Whether the libadwaita header bar shows minimise and maximise buttons beside close,
+    /// as GNOME's `button-layout` setting chooses; by default only close, GNOME's default.
+    /// The other looks keep their own buttons.
+    pub fn window_buttons(mut self, minimize: bool, maximize: bool) -> Self {
+        self.minimize = minimize;
+        self.maximize = maximize;
+        self
+    }
+    /// The rounding of the bar's top corners where the look fills the bar (libadwaita's
+    /// header bar): libadwaita's windows round theirs by 15 points. Square by default, as
+    /// a maximised window is. Non-finite or negative values keep it square.
+    pub fn corner_radius(mut self, radius: f32) -> Self {
+        self.corner_radius = if radius.is_finite() {
+            radius.clamp(0.0, 255.0)
+        } else {
+            0.0
+        };
+        self
     }
     /// The window buttons' names, for a screen reader and under the pointer: "Minimize",
     /// "Maximize" and "Close" by default, for an app to translate.
@@ -1428,6 +1474,9 @@ impl TitleBar {
         if drag.double_clicked() {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Maximized(!self.maximized));
+        }
+        if x.look == Look::Gtk {
+            return self.show_header_bar(ui, rect);
         }
         let painter = ui.painter();
         let mut action = None;
@@ -1559,6 +1608,173 @@ impl TitleBar {
             }
         }
         action
+    }
+
+    /// libadwaita's header bar: its fill, the bold title centred on the window and round
+    /// window buttons at the right, each a 24-point circle of the text colour at 10 %
+    /// (15 % under the pointer, 30 % pressed) in a 34-point button, 3 points apart (2 in
+    /// the default decoration) and 6 from the edge. An inactive window shows the bar's
+    /// contents at half opacity.
+    fn show_header_bar(self, ui: &mut Ui, rect: Rect) -> Option<WindowAction> {
+        let x = Ctx::of(ui);
+        let c = &x.c;
+        let fill = header_bar_fill(c.dark, c.active);
+        let radius = self.corner_radius.round() as u8;
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius {
+                nw: radius,
+                ne: radius,
+                sw: 0,
+                se: 0,
+            },
+            fill,
+        );
+        // libadwaita fades the contents of an inactive window's header bar to half.
+        let opacity = if c.active { 1.0 } else { 0.5 };
+        // libadwaita's `window_fg_color`: white, or rgba(0, 0, 6, 0.8) on the light scheme.
+        let fg = if c.dark {
+            c.fg
+        } else {
+            crate::lerp_color(fill, Color32::from_rgb(0, 0, 6), 0.8)
+        };
+        let ink = crate::lerp_color(fill, fg, opacity);
+        // The buttons and title centre on whole points, so the 24-point circles and their
+        // glyphs land on the pixel grid at 1x: a header bar's above its bottom shade, the
+        // default decoration's on its full height, rounding down.
+        let cy = if self.compact {
+            rect.top() + (rect.height() / 2.0).round()
+        } else {
+            rect.top() + ((rect.height() - 1.0) / 2.0).floor()
+        };
+        let target = super::target_size(ui, egui::vec2(34.0, 34.0));
+        let gap = if self.compact { 2.0 } else { 3.0 };
+        let step = target.x + gap;
+        let mut buttons = vec![(WindowAction::Close, 2)];
+        if self.maximize {
+            buttons.push((WindowAction::ToggleMaximize, 1));
+        }
+        if self.minimize {
+            buttons.push((WindowAction::Minimize, 0));
+        }
+        let reserved = 6.0 + step * buttons.len() as f32;
+        let mut action = None;
+        for (slot, (what, label)) in buttons.into_iter().enumerate() {
+            let centre = egui::pos2(rect.right() - 6.0 - 17.0 - step * slot as f32, cy).round();
+            let target = Rect::from_center_size(centre, target).intersect(rect);
+            let response = super::interact(
+                ui,
+                target,
+                ui.scope_id().with(("header-bar-button", label)),
+                Sense::click(),
+            );
+            let label = &self.labels[label];
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+            });
+            let response = super::click_response(ui, response).on_hover_text(label);
+            let strength = if response.is_pointer_button_down_on() {
+                0.3
+            } else if response.hovered() {
+                0.15
+            } else {
+                0.1
+            };
+            let painter = ui.painter();
+            painter.circle_filled(
+                centre,
+                12.0,
+                crate::lerp_color(fill, fg, strength * opacity),
+            );
+            header_bar_glyph(painter, what, self.maximized, centre, ink);
+            if response.clicked() {
+                action = Some(what);
+            }
+        }
+        let (galley, _) = super::truncated(
+            ui,
+            &self.title,
+            x.m.bold.clone(),
+            ink,
+            rect.width() - 2.0 * (reserved + 6.0),
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.center().x - galley.size().x / 2.0,
+                crate::galley_top(ui.ctx(), &galley, cy),
+            ),
+            galley,
+            ink,
+        );
+        action
+    }
+}
+
+/// libadwaita's header bar fill: `headerbar_bg_color`, and `headerbar_backdrop_color` while
+/// the window is inactive, as measured on GNOME's own windows.
+pub fn header_bar_fill(dark: bool, active: bool) -> Color32 {
+    match (dark, active) {
+        (true, true) => crate::colors::rgb(0x2e2e32),
+        (true, false) => crate::colors::rgb(0x26262a),
+        (false, true) => crate::colors::rgb(0xffffff),
+        (false, false) => crate::colors::rgb(0xfafafb),
+    }
+}
+
+/// Adwaita's 16-point window-close, -minimize, -maximize and -restore symbols at their
+/// drawn size: an 8-point cross of 2-point strokes, an 8 × 2 bar along the bottom, and an
+/// 8-point square outlined by 2 points (two overlapping ones to restore).
+fn header_bar_glyph(
+    painter: &egui::Painter,
+    what: WindowAction,
+    maximized: bool,
+    m: egui::Pos2,
+    ink: Color32,
+) {
+    let p = |dx: f32, dy: f32| m + egui::vec2(dx, dy);
+    match what {
+        WindowAction::Close => {
+            // Each stroke is the band within one point of a diagonal, cut by the square.
+            let t = std::f32::consts::SQRT_2;
+            for flip in [1.0, -1.0] {
+                let q = |dx: f32, dy: f32| p(dx * flip, dy);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        q(-4.0, -4.0),
+                        q(-4.0 + t, -4.0),
+                        q(4.0, 4.0 - t),
+                        q(4.0, 4.0),
+                        q(4.0 - t, 4.0),
+                        q(-4.0, -4.0 + t),
+                    ],
+                    ink,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        WindowAction::Minimize => {
+            painter.rect_filled(Rect::from_min_max(p(-4.0, 2.0), p(4.0, 4.0)), 0.0, ink);
+        }
+        WindowAction::ToggleMaximize if maximized => {
+            // window-restore: a smaller square in front of the corner of another.
+            let stroke = Stroke::new(1.5, ink);
+            painter.rect_stroke(
+                Rect::from_min_max(p(-4.0, -2.0), p(2.0, 4.0)),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment([p(-2.0, -4.0 + 0.75), p(4.0 - 0.75, -4.0 + 0.75)], stroke);
+            painter.line_segment([p(4.0 - 0.75, -4.0 + 0.75), p(4.0 - 0.75, 2.0)], stroke);
+        }
+        WindowAction::ToggleMaximize => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(-4.0, -4.0), p(4.0, 4.0)),
+                0.0,
+                Stroke::new(2.0, ink),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 }
 
