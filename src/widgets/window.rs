@@ -1425,9 +1425,10 @@ impl TitleBar {
         self.maximize = maximize;
         self
     }
-    /// The rounding of the bar's top corners where the look fills the bar (libadwaita's
-    /// header bar): libadwaita's windows round theirs by 15 points. Square by default, as
-    /// a maximised window is. Non-finite or negative values keep it square.
+    /// The rounding of the window's top corners, for a rounded window: libadwaita's header
+    /// bar rounds its fill by it, and WinUI's close button its highlight in the top right
+    /// corner. libadwaita's windows round theirs by 15 points, Windows 11's by 8. Square by
+    /// default, as a maximised window is. Non-finite or negative values keep it square.
     pub fn corner_radius(mut self, radius: f32) -> Self {
         self.corner_radius = if radius.is_finite() {
             radius.clamp(0.0, 255.0)
@@ -1526,7 +1527,16 @@ impl TitleBar {
                     } else {
                         c.fg.gamma_multiply(0.1)
                     };
-                    ui.painter().rect_filled(r, 0.0, fill);
+                    // The close button sits in the window's corner and keeps to its rounding.
+                    let corner = CornerRadius {
+                        ne: if close {
+                            self.corner_radius.round() as u8
+                        } else {
+                            0
+                        },
+                        ..CornerRadius::ZERO
+                    };
+                    ui.painter().rect_filled(r, corner, fill);
                     if close {
                         colour = Color32::WHITE;
                     }
@@ -1538,6 +1548,34 @@ impl TitleBar {
                     WindowAction::Minimize => {
                         ui.painter()
                             .line_segment([m + egui::vec2(-5.0, 0.0), m + egui::vec2(5.0, 0.0)], s);
+                    }
+                    // Restore, while maximised: a smaller window in front of the corner of
+                    // another, behind it up and to the right.
+                    WindowAction::ToggleMaximize if self.maximized => {
+                        ui.painter().rect_stroke(
+                            Rect::from_min_max(
+                                m + egui::vec2(-5.0, -3.0),
+                                m + egui::vec2(3.0, 5.0),
+                            ),
+                            CornerRadius::same(1),
+                            s,
+                            egui::StrokeKind::Inside,
+                        );
+                        // The back window's edges that show, on the same half-pixel lines.
+                        let p = |dx: f32, dy: f32| m + egui::vec2(dx, dy);
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                p(-2.5, -3.0),
+                                p(-2.5, -4.0),
+                                p(-2.0, -4.5),
+                                p(4.0, -4.5),
+                                p(4.5, -4.0),
+                                p(4.5, 2.0),
+                                p(4.0, 2.5),
+                                p(3.0, 2.5),
+                            ],
+                            s,
+                        ));
                     }
                     WindowAction::ToggleMaximize => {
                         ui.painter().rect_stroke(
