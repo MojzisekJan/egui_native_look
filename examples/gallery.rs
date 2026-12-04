@@ -79,7 +79,7 @@ fn theme(look: look::Look) -> look::Theme {
 struct Gallery {
     /// Whether the gallery draws the window's title bar and edges itself (client-side).
     csd: bool,
-    /// Whether the window was made see-through, which the rounded libadwaita window needs:
+    /// Whether the window was made see-through, which rounded windows need:
     /// only when the gallery starts with its own title bar.
     see_through: bool,
     look: usize,
@@ -236,17 +236,23 @@ impl eframe::App for Gallery {
         look::follow_system(&ctx);
         let window = ui.max_rect();
         let c = look::colors(&ctx);
-        // A libadwaita window that is neither maximised nor fullscreen is rounded and casts
-        // its shadow in a margin of the (see-through) window.
-        let rounded =
-            self.csd && self.see_through && LOOKS[self.look] == look::Look::Gtk && !maximized(&ctx);
-        let frame = if rounded {
+        // A libadwaita or Windows 11 window that is neither maximised nor fullscreen rounds
+        // its corners, which the see-through window leaves clear; libadwaita's also casts its
+        // shadow in a margin of the window.
+        let may_round = self.csd && self.see_through && !maximized(&ctx);
+        let chosen = LOOKS[self.look];
+        let shadowed = may_round && chosen == look::Look::Gtk;
+        let radius = match chosen {
+            look::Look::Gtk if may_round => ADW_RADIUS,
+            look::Look::Windows if may_round => WIN_RADIUS,
+            _ => 0.0,
+        };
+        let frame = if shadowed {
             window.shrink(ADW_SHADOW.len() as f32 + 1.0)
         } else {
             window
         };
-        let radius = if rounded { ADW_RADIUS } else { 0.0 };
-        if rounded {
+        if shadowed {
             adwaita_shadow(ui.painter(), frame, c.active);
         }
         // The panels leave their fill to this, so the window's corners can be round.
@@ -256,7 +262,7 @@ impl eframe::App for Gallery {
             egui::Frame::central_panel(&ctx.global_style()).fill(egui::Color32::TRANSPARENT);
         ui.scope_builder(egui::UiBuilder::new().max_rect(frame), |ui| {
             if self.csd {
-                self.title_bar(ui, rounded);
+                self.title_bar(ui, radius);
             }
             let compact = ui.available_width() < 960.0;
             if !compact {
@@ -282,7 +288,7 @@ impl eframe::App for Gallery {
                 });
             });
         });
-        if rounded && c.dark {
+        if shadowed && c.dark {
             // libadwaita's dark windows keep a faint light outline inside their edge.
             ui.painter().rect_stroke(
                 frame,
@@ -292,7 +298,7 @@ impl eframe::App for Gallery {
             );
         }
         if self.csd {
-            window_edges(ui, window, if rounded { frame } else { window });
+            window_edges(ui, window, if shadowed { frame } else { window }, radius);
         }
     }
 
@@ -312,6 +318,9 @@ fn maximized(ctx: &egui::Context) -> bool {
 
 /// The rounding of a libadwaita window's corners, as measured on GNOME's own windows.
 const ADW_RADIUS: f32 = 15.0;
+
+/// The rounding of a Windows 11 window's corners (DWM's `DWMWCP_ROUND`).
+const WIN_RADIUS: f32 = 8.0;
 
 /// The opacity of a libadwaita window's shadow, pixel by pixel outwards from its edge, in
 /// an active and an inactive window, read from GNOME's own windows at 1x.
@@ -391,9 +400,9 @@ fn title_bar_height(chosen: look::Look) -> f32 {
 }
 
 impl Gallery {
-    /// The window's title bar, drawn by the gallery in the chosen look. `rounded` rounds its
-    /// top corners, as a libadwaita window's.
-    fn title_bar(&self, ui: &mut egui::Ui, rounded: bool) {
+    /// The window's title bar, drawn by the gallery in the chosen look, its top corners
+    /// rounded by `radius` as the window's.
+    fn title_bar(&self, ui: &mut egui::Ui, radius: f32) {
         let ctx = ui.ctx().clone();
         let chosen = LOOKS[self.look];
         let c = look::colors(&ctx);
@@ -410,14 +419,23 @@ impl Gallery {
             .exact_size(height)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(fill))
+            .frame(
+                egui::Frame::NONE
+                    .fill(fill)
+                    .corner_radius(egui::CornerRadius {
+                        nw: radius as u8,
+                        ne: radius as u8,
+                        sw: 0,
+                        se: 0,
+                    }),
+            )
             .show(ui, |ui| {
                 let rect = ui.max_rect();
                 let action = look::TitleBar::new("egui_native_look gallery")
                     .maximized(maximized)
                     // GNOME's own layout here: minimise, maximise and close.
                     .window_buttons(true, true)
-                    .corner_radius(if rounded { ADW_RADIUS } else { 0.0 })
+                    .corner_radius(radius)
                     .compact(true)
                     .show(ui, rect);
                 // On a Mac the system keeps its traffic lights over an app's own title bar;
@@ -551,8 +569,8 @@ fn traffic_lights(
 
 /// The edges of an undecorated window, unless it is maximised: strips that resize it when
 /// dragged, in the shadow round `frame` where it has one, else along the inside of `window`,
-/// outlined by a hairline.
-fn window_edges(ui: &mut egui::Ui, window: egui::Rect, frame: egui::Rect) {
+/// outlined by a hairline rounded by `radius`.
+fn window_edges(ui: &mut egui::Ui, window: egui::Rect, frame: egui::Rect, radius: f32) {
     use egui::viewport::ResizeDirection as D;
     use egui::CursorIcon as C;
     let ctx = ui.ctx().clone();
@@ -564,14 +582,21 @@ fn window_edges(ui: &mut egui::Ui, window: egui::Rect, frame: egui::Rect) {
     // inside its edge, outlined.
     let inset = frame.left() - window.left();
     if inset == 0.0 {
+        // Windows 11 outlines its windows in a gray lighter than its dark backgrounds and
+        // darker than its light ones; the other looks in their separator colour.
+        let outline = if look::look(&ctx) == look::Look::Windows {
+            egui::Color32::from_gray(128).gamma_multiply(0.3)
+        } else {
+            c.border
+        };
         ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::unique("csd-edge"),
         ))
         .rect_stroke(
             window,
-            0.0,
-            egui::Stroke::new(1.0, c.border),
+            radius,
+            egui::Stroke::new(1.0, outline),
             egui::StrokeKind::Inside,
         );
     }
