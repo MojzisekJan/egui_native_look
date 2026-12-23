@@ -190,15 +190,18 @@ impl Spinner {
         let x = Ctx::of(ui);
         let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(self.size), Sense::hover());
         if ui.is_rect_visible(rect) {
-            ui.ctx().request_repaint();
-            let time = ui.input(|i| i.time) as f32;
+            let time = ui.input(|i| i.time);
             let m = rect.center();
             let r = (self.size / 2.0 - 1.5).max(0.0);
             if matches!(x.look, Look::Mac | Look::Ios) {
                 // Eight spokes with round ends, the leading one darkest, stepping eight
                 // times a second.
                 let width = (r * 0.28).max(1.5);
-                let lead = ((time * 8.0).floor() as i32).rem_euclid(8) as f32;
+                let step = (time * 8.0).floor();
+                let lead = step.rem_euclid(8.0) as f32;
+                let wait = ((step + 1.0) / 8.0 - time).max(0.001);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 for i in 0..8 {
                     let a = i as f32 / 8.0 * std::f32::consts::TAU;
                     let fade = 1.0 - ((lead - i as f32).rem_euclid(8.0) / 8.0);
@@ -220,8 +223,9 @@ impl Spinner {
                     ui.painter().circle_filled(outer, width / 2.0, colour);
                 }
             } else {
-                let start = time * 4.0;
-                let sweep = 1.5 + (time * 2.0).sin() * 0.8;
+                ui.ctx().request_repaint();
+                let start = (time * 4.0).rem_euclid(std::f64::consts::TAU) as f32;
+                let sweep = 1.5 + (time * 2.0).sin() as f32 * 0.8;
                 let points: Vec<egui::Pos2> = (0..=24)
                     .map(|i| {
                         let a = start + sweep * i as f32 / 24.0;

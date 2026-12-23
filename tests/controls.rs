@@ -2875,9 +2875,14 @@ fn visible_spinners_request_animation_and_progress_bars_stay_sized() {
                     },
                 );
                 output.textures_delta.clear();
-                assert_eq!(
-                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
-                    std::time::Duration::ZERO,
+                // Apple's spinner steps eight times a second; the others turn smoothly.
+                let most = if matches!(chosen, look::Look::Mac | look::Look::Ios) {
+                    std::time::Duration::from_millis(125)
+                } else {
+                    std::time::Duration::ZERO
+                };
+                assert!(
+                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay <= most,
                     "{chosen}: a visible spinner stopped animating"
                 );
             }

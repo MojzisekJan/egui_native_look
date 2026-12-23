@@ -764,17 +764,19 @@ fn arrow_keys(ui: &Ui, focused: Option<usize>, ids: &[egui::Id], selected: &mut 
     };
     ui.memory_mut(|m| m.set_focus_lock_filter(ids[i], filter));
     let next = ui.input_mut(|input| {
-        if input.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
-            Some(0)
-        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
-            Some(ids.len() - 1)
-        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
-            Some((i + 1).min(ids.len() - 1))
-        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
-            Some(i.saturating_sub(1))
-        } else {
-            None
-        }
+        let mut next = None;
+        super::take_keys(input, |key| {
+            let at = next.unwrap_or(i);
+            next = Some(match key {
+                egui::Key::Home => 0,
+                egui::Key::End => ids.len() - 1,
+                egui::Key::ArrowRight => (at + 1).min(ids.len() - 1),
+                egui::Key::ArrowLeft => at.saturating_sub(1),
+                _ => return false,
+            });
+            true
+        });
+        next
     });
     let Some(next) = next else { return };
     *selected = next;
@@ -888,12 +890,15 @@ impl Dropdown<'_> {
             popup_font(&x)
         };
         let bold = x.m.bold.clone();
-        let longest = self
-            .items
-            .iter()
-            .map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t.clone(), font.clone(), c.fg).size().x))
-            .fold(0.0, f32::max);
-        let width = self.width.unwrap_or(longest + popup_room(ui, x.look));
+        let longest = |ui: &Ui, font: &egui::FontId| {
+            self.items
+                .iter()
+                .map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t.clone(), font.clone(), c.fg).size().x))
+                .fold(0.0, f32::max)
+        };
+        let width = self
+            .width
+            .unwrap_or_else(|| longest(ui, &font) + popup_room(ui, x.look));
         let text = self.items.get(*self.selected).cloned().unwrap_or_default();
         let row_height = height.max(20.0);
         let selected = &mut *self.selected;
@@ -905,6 +910,10 @@ impl Dropdown<'_> {
             .width(width)
             .show(ui, |ui| {
                 let max_height = (ui.ctx().content_rect().height() - 32.0).clamp(1.0, 320.0);
+                // The list is as wide as its widest row, however narrow the button.
+                let room = longest(ui, &font) + popup_room(ui, look);
+                let needed = super::containers::menu_needed_id(ui.layer_id().id);
+                ui.data_mut(|data| data.insert_temp(needed, room));
                 super::ScrollArea::vertical()
                     .max_height(max_height)
                     .show(ui, |ui| {
@@ -932,6 +941,18 @@ impl Dropdown<'_> {
                         ui.data_mut(|data| {
                             data.insert_temp(focus_key, (frame, keyboard_highlight))
                         });
+                        let now = ui.input(|input| input.time);
+                        let searching = ui
+                            .data(|data| {
+                                data.get_temp::<DropdownSearch>(
+                                    ui.scope_id().with("dropdown-search"),
+                                )
+                            })
+                            .is_some_and(|search| {
+                                !search.prefix.is_empty()
+                                    && frame.saturating_sub(search.frame) <= 1
+                                    && now - search.time <= 1.0
+                            });
                         let mut ids = Vec::with_capacity(items.len());
                         let mut focused = None;
                         for (i, item) in items.iter().enumerate() {
@@ -1032,7 +1053,11 @@ impl Dropdown<'_> {
                                 row_font,
                                 colour,
                             );
-                            if hit.clicked() {
+                            // A space in the middle of a search is part of the name sought.
+                            let spaced = searching
+                                && !hit.clicked_by(egui::PointerButton::Primary)
+                                && ui.input(|input| input.key_pressed(egui::Key::Space));
+                            if hit.clicked() && !spaced {
                                 *selected = i;
                                 ui.close();
                             }
@@ -1041,29 +1066,23 @@ impl Dropdown<'_> {
                         if !ids.is_empty() {
                             let current = focused.unwrap_or((*selected).min(ids.len() - 1));
                             let next = ui.input_mut(|input| {
-                                if input.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
-                                    Some(0)
-                                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
-                                    Some(ids.len() - 1)
-                                } else if input
-                                    .consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-                                {
-                                    Some(if look == Look::Gtk {
-                                        (current + 1).min(ids.len() - 1)
-                                    } else {
-                                        (current + 1) % ids.len()
-                                    })
-                                } else if input
-                                    .consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)
-                                {
-                                    Some(if look == Look::Gtk {
-                                        current.saturating_sub(1)
-                                    } else {
-                                        (current + ids.len() - 1) % ids.len()
-                                    })
-                                } else {
-                                    None
-                                }
+                                let (mut next, last) = (None, ids.len() - 1);
+                                super::take_keys(input, |key| {
+                                    let at = next.unwrap_or(current);
+                                    next = Some(match key {
+                                        egui::Key::Home => 0,
+                                        egui::Key::End => last,
+                                        egui::Key::ArrowDown if at < last => at + 1,
+                                        egui::Key::ArrowDown if look == Look::Gtk => last,
+                                        egui::Key::ArrowDown => 0,
+                                        egui::Key::ArrowUp if at > 0 => at - 1,
+                                        egui::Key::ArrowUp if look == Look::Gtk => 0,
+                                        egui::Key::ArrowUp => last,
+                                        _ => return false,
+                                    });
+                                    true
+                                });
+                                next
                             });
                             let search_id = ui.scope_id().with("dropdown-search");
                             let frame = ui.ctx().cumulative_frame_nr();
@@ -1709,7 +1728,7 @@ impl<'a, T: egui::emath::Numeric> Slider<'a, T> {
         self
     }
     /// When a value outside the range is pulled into it, as egui's slider does: by
-    /// default only when the slider changes it.
+    /// default at once, with `Edits` only when the slider changes it.
     pub fn clamping(mut self, clamping: egui::SliderClamping) -> Self {
         self.clamping = clamping;
         self
@@ -1757,16 +1776,24 @@ impl<'a, T: egui::emath::Numeric> Slider<'a, T> {
         } else {
             (1.0 - t) * lo + t * hi
         };
-        if let Some(step) = self.step {
-            let stepped = lo + ((value - lo) / step).round() * step;
-            if stepped.is_finite() {
-                value = stepped;
-            }
-        }
+        value = self.on_step(value);
         if T::INTEGRAL {
             value = value.round();
         }
         value.clamp(lo.min(hi), hi.max(lo))
+    }
+
+    /// The step nearest to `value`, or `value` itself without steps.
+    fn on_step(&self, value: f64) -> f64 {
+        let (lo, hi) = (*self.range.start(), *self.range.end());
+        if value == lo || value == hi {
+            return value;
+        }
+        self.step
+            .map(|step| lo + ((value - lo) / step).round() * step)
+            .filter(|stepped| stepped.is_finite())
+            .unwrap_or(value)
+            .clamp(lo.min(hi), hi.max(lo))
     }
 
     /// Move by numeric steps or fractions of the rail; visual movement follows its direction.
@@ -1784,8 +1811,8 @@ impl<'a, T: egui::emath::Numeric> Slider<'a, T> {
             None if T::INTEGRAL && !self.log() => current + numeric_steps,
             _ => self.value_at(self.fraction(current) + 0.01 * numeric_steps * direction),
         };
-        // Integer rounding must not swallow a keyboard step on a short range.
-        let value = if value == current {
+        // Rounding must neither swallow a keyboard step nor turn it round.
+        let value = if (value - current) * numeric_steps <= 0.0 {
             self.step
                 .or(T::INTEGRAL.then_some(1.0))
                 .map_or(value, |step| value + step * numeric_steps)
@@ -2024,7 +2051,12 @@ impl<T: egui::emath::Numeric> Slider<'_, T> {
                         } else {
                             ui.add(
                                 format.apply(
-                                    egui::DragValue::new(&mut shown).speed(speed).range(range),
+                                    egui::DragValue::new(&mut shown)
+                                        .speed(speed)
+                                        .range(range)
+                                        .clamp_existing_to_range(
+                                            self.clamping == egui::SliderClamping::Always,
+                                        ),
                                 ),
                             )
                         }
@@ -2107,7 +2139,7 @@ impl<T: egui::emath::Numeric> Slider<'_, T> {
                             }
                             Some(ActionData::NumericValue(value)) if !value.is_nan() => {
                                 let (lo, hi) = (*self.range.start(), *self.range.end());
-                                Some(value.clamp(lo.min(hi), hi.max(lo)))
+                                Some(self.on_step(value.clamp(lo.min(hi), hi.max(lo))))
                             }
                             _ => None,
                         }
@@ -2412,7 +2444,7 @@ impl<T: egui::emath::Numeric> Slider<'_, T> {
                 }
             } else {
                 let steps = ui.input(|i| {
-                    let pressed = |key| f64::from(u8::from(i.key_pressed(key)));
+                    let pressed = |key| i.num_presses(key) as f64;
                     pressed(egui::Key::ArrowRight) + pressed(egui::Key::ArrowUp)
                         - pressed(egui::Key::ArrowLeft)
                         - pressed(egui::Key::ArrowDown)
@@ -2481,8 +2513,8 @@ impl<T: egui::emath::Numeric> Slider<'_, T> {
             let steps = self
                 .step
                 .filter(|step| *step > 0.0 && !self.log() && x.look == Look::Mac)
-                .map(|step| ((hi - lo).abs() / step).round())
-                .filter(|steps| (1.0..=50.0).contains(steps));
+                .map(|step| (hi - lo).abs() / step)
+                .filter(|steps| (0.5..=50.5).contains(steps));
             if let Some(steps) = steps {
                 let ink = if c.dark {
                     Color32::WHITE
@@ -2490,8 +2522,10 @@ impl<T: egui::emath::Numeric> Slider<'_, T> {
                     Color32::BLACK
                 };
                 let dot = crate::lerp_color(c.bg, ink, 0.25);
-                for i in 0..=steps as usize {
-                    let x = egui::lerp(rail.left()..=rail.right(), i as f32 / steps as f32);
+                // The last stop is the range's end, however short of a step it falls.
+                for i in 0..=(steps - 1e-6).ceil() as usize {
+                    let t = (i as f64 / steps).min(1.0) as f32;
+                    let x = egui::lerp(rail.left()..=rail.right(), t);
                     painter.rect_filled(
                         Rect::from_center_size(
                             egui::pos2(x.round(), wide.bottom() + 5.0),

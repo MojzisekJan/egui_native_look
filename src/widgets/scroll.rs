@@ -183,6 +183,7 @@ impl ScrollArea {
                 viewport.size(),
             )
             .intersect(child.clip_rect());
+            child.style_mut().always_scroll_the_only_direction = saved;
             let result = contents(child);
             if wheel && child.is_enabled() && child.rect_contains_pointer(wheel_rect) {
                 let page = viewport.size().max(Vec2::splat(1.0));

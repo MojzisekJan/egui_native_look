@@ -121,33 +121,18 @@ impl<'a> ListBox<'a> {
                     .unwrap_or(0);
                 let mut target = index;
                 let mut change_selection = false;
-                for modifiers in [Modifiers::NONE, Modifiers::CTRL] {
-                    for key in [
-                        Key::ArrowUp,
-                        Key::ArrowDown,
-                        Key::Home,
-                        Key::End,
-                        Key::PageUp,
-                        Key::PageDown,
-                    ] {
-                        if ui.input_mut(|i| i.consume_key(modifiers, key)) {
-                            navigation.push((key, modifiers));
-                            target = match key {
-                                Key::ArrowUp => target.saturating_sub(1),
-                                Key::ArrowDown => (target + 1).min(enabled.len() - 1),
-                                Key::Home => 0,
-                                Key::End => enabled.len() - 1,
-                                _ => page_target(
-                                    &enabled,
-                                    target,
-                                    &state.rects,
-                                    page,
-                                    key == Key::PageDown,
-                                ),
-                            };
-                            change_selection |= modifiers.is_none();
+                ui.input_mut(|i| navigation = take_navigation(&mut i.events));
+                for &(key, modifiers) in &navigation {
+                    target = match key {
+                        Key::ArrowUp => target.saturating_sub(1),
+                        Key::ArrowDown => (target + 1).min(enabled.len() - 1),
+                        Key::Home => 0,
+                        Key::End => enabled.len() - 1,
+                        _ => {
+                            page_target(&enabled, target, &state.rects, page, key == Key::PageDown)
                         }
-                    }
+                    };
+                    change_selection |= modifiers.is_none();
                 }
                 state.focus = Some(enabled[target]);
                 if change_selection {
@@ -425,6 +410,38 @@ impl ListBoxUi<'_> {
         }
         response
     }
+}
+
+/// Take the navigation keys out of `events` in the order they were pressed: `consume_key`
+/// would answer several presses in one frame as one, and in an order of its own.
+fn take_navigation(events: &mut Vec<egui::Event>) -> Vec<(Key, Modifiers)> {
+    let mut taken = Vec::new();
+    events.retain(|event| {
+        let egui::Event::Key {
+            key:
+                key @ (Key::ArrowUp
+                | Key::ArrowDown
+                | Key::Home
+                | Key::End
+                | Key::PageUp
+                | Key::PageDown),
+            pressed: true,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        let Some(held) = [Modifiers::NONE, Modifiers::CTRL]
+            .into_iter()
+            .find(|pattern| modifiers.matches_logically(*pattern))
+        else {
+            return true;
+        };
+        taken.push((*key, held));
+        false
+    });
+    taken
 }
 
 // Choose a row by its layout position so paging also works across disabled rows.

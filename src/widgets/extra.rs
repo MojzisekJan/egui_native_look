@@ -335,7 +335,16 @@ impl ColorWell<'_> {
             .id(popup)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                changed = egui::color_picker::color_picker_color32(ui, self.color, alpha);
+                // egui's picker writes its converted colour back even when nothing was picked.
+                let mut picked = if self.alpha {
+                    *self.color
+                } else {
+                    self.color.to_opaque()
+                };
+                changed = egui::color_picker::color_picker_color32(ui, &mut picked, alpha);
+                if changed {
+                    *self.color = picked;
+                }
             });
         if changed {
             response.mark_changed();
@@ -383,13 +392,30 @@ struct Toasts(Vec<Toast>, u64);
 #[derive(Clone)]
 struct Toast {
     text: String,
-    /// When it was asked for, moved on while it is paused under the pointer.
-    start: f64,
+    /// When it was first drawn, moved on while it is paused under the pointer. The time of
+    /// asking is unknown between frames: the input's clock stands still while the app sleeps.
+    start: Option<f64>,
     viewport: egui::ViewportId,
     /// Its number, which keeps its id while it is shown.
     serial: u64,
     /// Where it was drawn last frame.
     rect: Option<Rect>,
+}
+
+impl Toast {
+    fn age(&self, now: f64) -> f64 {
+        now - self.start.unwrap_or(now)
+    }
+
+    /// How long it can stand still before it fades or goes.
+    fn still_for(&self, now: f64) -> f64 {
+        let age = self.age(now);
+        if age < TOAST_FADE {
+            0.0
+        } else {
+            (TOAST_SECONDS - TOAST_FADE - age).max(0.0)
+        }
+    }
 }
 
 fn toasts_id() -> egui::Id {
@@ -399,7 +425,6 @@ fn toasts_id() -> egui::Id {
 /// Shows `text` in a toast at the bottom of the window for a few seconds; see
 /// [`show_toasts`]. It shows in the viewport (the window) it was asked for in.
 pub fn toast(ctx: &egui::Context, text: impl Into<String>) {
-    let now = ctx.input(|i| i.time);
     let viewport = ctx.viewport_id();
     ctx.data_mut(|d| {
         let toasts = d.get_temp_mut_or_default::<Toasts>(toasts_id());
@@ -407,7 +432,7 @@ pub fn toast(ctx: &egui::Context, text: impl Into<String>) {
         let serial = toasts.1;
         toasts.0.push(Toast {
             text: text.into(),
-            start: now,
+            start: None,
             viewport,
             serial,
             rect: None,
@@ -428,16 +453,17 @@ pub fn show_toasts(ctx: &egui::Context) {
         .data(|d| d.get_temp::<Toasts>(toasts_id()))
         .unwrap_or_default();
     for toast in &mut all.0 {
+        let start = toast.start.get_or_insert(now);
         // Paused once fully shown, so it neither fades nor runs out while being read.
-        let shown = now - toast.start >= TOAST_FADE;
+        let shown = now - *start >= TOAST_FADE;
         if toast.viewport == viewport
             && shown
             && hover.is_some_and(|at| toast.rect.is_some_and(|rect| rect.contains(at)))
         {
-            toast.start = (toast.start + dt).min(now - TOAST_FADE);
+            *start = (*start + dt).min(now - TOAST_FADE);
         }
     }
-    all.0.retain(|toast| now - toast.start < TOAST_SECONDS);
+    all.0.retain(|toast| toast.age(now) < TOAST_SECONDS);
     let mut toasts: Vec<Toast> = all
         .0
         .iter()
@@ -460,6 +486,10 @@ pub fn show_toasts(ctx: &egui::Context) {
             ui.set_clip_rect(screen);
             draw_toasts(ui, &mut toasts, now, look, &c, &font, screen);
         });
+    let still = toasts
+        .iter()
+        .map(|toast| toast.still_for(now))
+        .fold(f64::INFINITY, f64::min);
     for toast in toasts {
         if let Some(stored) = all
             .0
@@ -470,7 +500,7 @@ pub fn show_toasts(ctx: &egui::Context) {
         }
     }
     ctx.data_mut(|d| d.insert_temp(toasts_id(), all));
-    ctx.request_repaint();
+    ctx.request_repaint_after(std::time::Duration::from_secs_f64(still));
 }
 
 /// Lays out and paints `toasts` in `ui`, newest at the bottom, and keeps where each went.
@@ -488,7 +518,7 @@ fn draw_toasts(
     let mut bottom = screen.bottom() - 24.0;
     for toast in toasts.iter_mut().rev() {
         let text = &toast.text;
-        let age = now - toast.start;
+        let age = toast.age(now);
         let shown =
             ((age / TOAST_FADE).min((TOAST_SECONDS - age) / TOAST_FADE)).clamp(0.0, 1.0) as f32;
         let (fill, colour, height, round, stroke) = match look {

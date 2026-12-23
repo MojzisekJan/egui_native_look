@@ -413,6 +413,15 @@ pub(crate) fn pointer_cancelled(input: &egui::InputState) -> bool {
         })
 }
 
+/// Offers each unmodified key press to `take`, in the order they came, and removes those it
+/// takes. A slow frame can hold several, which `consume_key` would answer as one.
+pub(crate) fn take_keys(input: &mut egui::InputState, mut take: impl FnMut(egui::Key) -> bool) {
+    input.events.retain(|event| {
+        !matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
+            if modifiers.matches_logically(egui::Modifiers::NONE) && take(*key))
+    });
+}
+
 /// Pointer coordinates in the widget's layer, including frames when a parent owns the drag.
 pub(crate) fn pointer_position(ui: &egui::Ui, response: &egui::Response) -> Option<egui::Pos2> {
     ui.input(|input| input.pointer.interact_pos())
