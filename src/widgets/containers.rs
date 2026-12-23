@@ -328,7 +328,7 @@ fn list_emphasized(ui: &Ui) -> bool {
     let focused = ui
         .data(|data| data.get_temp::<u64>(list_focus_key(ui)))
         .is_some_and(|seen| frame.saturating_sub(seen) <= 1);
-    focused && ui.input(|input| input.focused)
+    focused && super::window_active(ui.ctx())
 }
 
 /// macOS's selection in a list without the focus.

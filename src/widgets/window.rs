@@ -276,143 +276,164 @@ impl Dialog {
             }
             body(ui);
         };
-        let modal = modal.show(ctx, |ui| {
-            ui.set_width(size.x);
-            ui.set_max_height(available.y);
-            if x.look == Look::Gtk {
-                close |= gtk_dialog_contents(
-                    ui,
-                    &x,
-                    &self.title,
-                    &self.close_label,
-                    size,
-                    available.y,
-                    body,
-                    actions,
-                );
-                return;
-            }
-            // The area offers last frame's size; let content that grew since then
-            // grow the dialog up to the viewport before it scrolls.
-            ui.set_max_height(available.y);
-            egui::ScrollArea::vertical()
-                .max_height(available.y)
-                .show(ui, |ui| {
-                    ui.set_min_width(size.x);
-                    ui.set_min_height(size.y);
-                    close |= header(ui, &x, &self.title, &self.close_label, false);
-                    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-                        if x.look == Look::Gtk {
-                            // An alert's body is centred under its heading.
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(24, 0))
-                                .show(ui, |ui| {
-                                    ui.vertical_centered(body);
-                                });
-                        } else if x.look == Look::Ios {
-                            // iOS sets an alert's message 28 points in, in its 15-point
-                            // secondary text.
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(14, 0))
-                                .show(ui, |ui| {
-                                    ui.style_mut().override_font_id =
-                                        Some(egui::FontId::new(15.0, x.m.body.family.clone()));
-                                    ui.visuals_mut().override_text_color =
-                                        Some(ios_alert_message_color(ui.ctx()));
-                                    body(ui);
-                                });
-                        } else {
-                            body(ui);
-                        }
-                        ui.add_space(match x.look {
-                            Look::Material | Look::Windows => 24.0,
-                            Look::Gtk => 24.0,
-                            Look::Ios => 17.0,
-                            _ => 12.0,
-                        });
-                        // WinUI sets its buttons apart on the window's own colour, under a
-                        // faint line, 24 points round them.
-                        let command = (x.look == Look::Windows).then(|| {
-                            let top = ui.cursor().top();
-                            ui.add_space(24.0);
-                            (ui.painter().add(egui::Shape::Noop), top)
-                        });
-                        // The row's width is only known after the actions are drawn, so it is
-                        // kept from the last side-by-side pass; a row that no longer fits
-                        // discards the pass and stacks the actions in the next one.
-                        let row_id = self.id.with("dialog-actions-width");
-                        let actions = |ui: &mut Ui| as_dialog_actions(ui, actions);
-                        let room = ui.available_width();
-                        let needed = ui.ctx().data(|d| {
-                            d.get_temp::<f32>(if x.look == Look::Gtk {
-                                dialog_actions_count_id(ui.layer_id()).with("needed")
+        let modal = super::form::isolated(ctx, || {
+            modal.show(ctx, |ui| {
+                ui.set_width(size.x);
+                ui.set_max_height(available.y);
+                if x.look == Look::Gtk {
+                    close |= gtk_dialog_contents(
+                        ui,
+                        &x,
+                        &self.title,
+                        &self.close_label,
+                        size,
+                        available.y,
+                        body,
+                        actions,
+                    );
+                    return;
+                }
+                // The area offers last frame's size; let content that grew since then
+                // grow the dialog up to the viewport before it scrolls.
+                ui.set_max_height(available.y);
+                egui::ScrollArea::vertical()
+                    .max_height(available.y)
+                    .show(ui, |ui| {
+                        ui.set_min_width(size.x);
+                        ui.set_min_height(size.y);
+                        close |= header(ui, &x, &self.title, &self.close_label, false);
+                        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                            if x.look == Look::Gtk {
+                                // An alert's body is centred under its heading.
+                                egui::Frame::new()
+                                    .inner_margin(egui::Margin::symmetric(24, 0))
+                                    .show(ui, |ui| {
+                                        ui.vertical_centered(body);
+                                    });
+                            } else if x.look == Look::Ios {
+                                // iOS sets an alert's message 28 points in, in its 15-point
+                                // secondary text.
+                                egui::Frame::new()
+                                    .inner_margin(egui::Margin::symmetric(14, 0))
+                                    .show(ui, |ui| {
+                                        ui.style_mut().override_font_id =
+                                            Some(egui::FontId::new(15.0, x.m.body.family.clone()));
+                                        ui.visuals_mut().override_text_color =
+                                            Some(ios_alert_message_color(ui.ctx()));
+                                        body(ui);
+                                    });
                             } else {
-                                row_id
-                            })
-                        });
-                        let stacked = needed.is_some_and(|needed| needed > room);
-                        if stacked {
-                            ui.with_layout(egui::Layout::top_down(egui::Align::Max), actions);
-                        } else {
-                            // Sized like `ui.horizontal`, so the row is centred on its
-                            // own height rather than on the room left in the dialog.
-                            let row = egui::vec2(room, ui.spacing().interact_size.y);
-                            let width = ui
-                                .allocate_ui_with_layout(
-                                    row,
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        actions(ui);
-                                        ui.min_rect().width()
-                                    },
-                                )
-                                .inner;
-                            ui.ctx().data_mut(|d| d.insert_temp(row_id, width));
-                            if width > room {
-                                ui.ctx().request_discard("egui_native_look::Dialog actions");
+                                body(ui);
                             }
-                        }
-                        if x.look == Look::Gtk {
-                            let needed = ui
-                                .data(|d| {
-                                    d.get_temp::<f32>(
-                                        dialog_actions_count_id(ui.layer_id()).with("needed"),
-                                    )
+                            ui.add_space(match x.look {
+                                Look::Material | Look::Windows => 24.0,
+                                Look::Gtk => 24.0,
+                                Look::Ios => 17.0,
+                                _ => 12.0,
+                            });
+                            // WinUI sets its buttons apart on the window's own colour, under a
+                            // faint line, 24 points round them.
+                            let command = (x.look == Look::Windows).then(|| {
+                                let top = ui.cursor().top();
+                                ui.add_space(24.0);
+                                (ui.painter().add(egui::Shape::Noop), top)
+                            });
+                            // The row's width is only known after the actions are drawn, so it is
+                            // kept from the last side-by-side pass; a row that no longer fits
+                            // discards the pass and stacks the actions in the next one.
+                            let row_id = self.id.with("dialog-actions-width");
+                            let actions = |ui: &mut Ui| as_dialog_actions(ui, actions);
+                            let shared = matches!(x.look, Look::Gtk | Look::Windows | Look::Ios);
+                            let stacked_id = row_id.with("stacked");
+                            let room = ui.available_width();
+                            let needed = ui.ctx().data(|d| {
+                                d.get_temp::<f32>(if shared {
+                                    dialog_actions_count_id(ui.layer_id()).with("needed")
+                                } else {
+                                    row_id
                                 })
-                                .unwrap_or(0.0);
-                            if (needed > room) != stacked {
-                                ui.ctx().request_discard("GTK dialog response layout");
-                            }
-                        }
-                        if let Some((shape, top)) = command {
-                            let inner = ui.max_rect();
-                            let area = Rect::from_min_max(
-                                egui::pos2(inner.left() - 24.0, top),
-                                egui::pos2(inner.right() + 24.0, ui.min_rect().bottom() + 24.0),
-                            );
-                            let line = Color32::from_black_alpha(if x.c.dark { 25 } else { 15 });
-                            ui.painter().set(
-                                shape,
-                                egui::Shape::Vec(vec![
-                                    egui::Shape::rect_filled(
-                                        area,
-                                        CornerRadius {
-                                            sw: 8,
-                                            se: 8,
-                                            ..Default::default()
+                            });
+                            let stacked = needed.is_some_and(|needed| needed > room);
+                            if stacked {
+                                let size = ui
+                                    .with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+                                        actions(ui);
+                                        ui.min_rect().size()
+                                    })
+                                    .inner;
+                                // Other actions than the ones measured: measure them again.
+                                let last = ui.data(|d| d.get_temp::<egui::Vec2>(stacked_id));
+                                ui.data_mut(|d| d.insert_temp(stacked_id, size));
+                                if !shared && last.is_some_and(|last| (last - size).length() > 0.5)
+                                {
+                                    ui.data_mut(|d| {
+                                        d.remove::<f32>(row_id);
+                                        d.remove::<egui::Vec2>(stacked_id);
+                                    });
+                                    ui.ctx().request_discard("egui_native_look::Dialog actions");
+                                }
+                            } else {
+                                // Sized like `ui.horizontal`, so the row is centred on its
+                                // own height rather than on the room left in the dialog.
+                                let row = egui::vec2(room, ui.spacing().interact_size.y);
+                                let width = ui
+                                    .allocate_ui_with_layout(
+                                        row,
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            actions(ui);
+                                            ui.min_rect().width()
                                         },
-                                        x.c.bg,
-                                    ),
-                                    egui::Shape::hline(
-                                        area.x_range(),
-                                        area.top() + 0.5,
-                                        Stroke::new(1.0, line),
-                                    ),
-                                ]),
-                            );
-                        }
+                                    )
+                                    .inner;
+                                ui.ctx().data_mut(|d| d.insert_temp(row_id, width));
+                                if !shared && width > room {
+                                    ui.ctx().request_discard("egui_native_look::Dialog actions");
+                                }
+                            }
+                            if shared {
+                                let needed = ui
+                                    .data(|d| {
+                                        d.get_temp::<f32>(
+                                            dialog_actions_count_id(ui.layer_id()).with("needed"),
+                                        )
+                                    })
+                                    .unwrap_or(0.0);
+                                if (needed > room) != stacked {
+                                    ui.ctx().request_discard("GTK dialog response layout");
+                                }
+                            }
+                            if let Some((shape, top)) = command {
+                                let inner = ui.max_rect();
+                                let area = Rect::from_min_max(
+                                    egui::pos2(inner.left() - 24.0, top),
+                                    egui::pos2(inner.right() + 24.0, ui.min_rect().bottom() + 24.0),
+                                );
+                                let line =
+                                    Color32::from_black_alpha(if x.c.dark { 25 } else { 15 });
+                                ui.painter().set(
+                                    shape,
+                                    egui::Shape::Vec(vec![
+                                        egui::Shape::rect_filled(
+                                            area,
+                                            CornerRadius {
+                                                sw: 8,
+                                                se: 8,
+                                                ..Default::default()
+                                            },
+                                            x.c.bg,
+                                        ),
+                                        egui::Shape::hline(
+                                            area.x_range(),
+                                            area.top() + 0.5,
+                                            Stroke::new(1.0, line),
+                                        ),
+                                    ]),
+                                );
+                            }
+                        });
                     });
-                });
+            })
         });
         let focused = ctx.memory(|memory| memory.focused());
         let keyboard = ctx.data(|data| data.get_temp::<DialogKeyboard>(keyboard_id));
@@ -602,7 +623,7 @@ pub(super) fn dialog_text_input(ui: &Ui, composing: bool) {
     });
 }
 
-fn dialog_actions_id() -> egui::Id {
+pub(super) fn dialog_actions_id() -> egui::Id {
     egui::Id::unique("egui_native_look::Dialog actions")
 }
 
@@ -621,7 +642,7 @@ fn as_dialog_actions(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
         if look == Look::Gtk && ui.layout().main_dir().is_vertical() {
             ui.spacing_mut().item_spacing.y = 0.0;
         }
-        let stacked = look == Look::Gtk && ui.layout().main_dir().is_vertical();
+        let stacked = ui.layout().main_dir().is_vertical();
         let room = ui.available_width();
         let count =
             ui.data(|d| d.get_temp::<usize>(dialog_actions_count_id(ui.layer_id()).with("last")));
@@ -655,7 +676,11 @@ fn as_dialog_actions(ui: &mut Ui, actions: impl FnOnce(&mut Ui)) {
             .unwrap_or(0.0);
         d.insert_temp(
             dialog_actions_count_id(ui.layer_id()).with("needed"),
-            natural * n as f32,
+            natural * n as f32
+                + match look {
+                    Look::Windows | Look::Ios => 8.0 * n.saturating_sub(1) as f32,
+                    _ => 0.0,
+                },
         );
         n
     });
@@ -721,7 +746,8 @@ pub fn window_actions<B, A>(
     let id = ui.layer_id().id.with("dialog-keyboard");
     let previous = ui.data(|data| data.get_temp::<DialogKeyboard>(id));
     let enter = !egui::Popup::is_any_open(ui.ctx())
-        && ui.memory(|m| m.top_modal_layer().is_none())
+        && previous.as_ref().is_none_or(|previous| previous.enter)
+        && ui.memory(|m| m.top_modal_layer().is_none_or(|top| top == ui.layer_id()))
         && ui.input(|input| {
             input.focused
                 && !input
@@ -760,6 +786,7 @@ pub fn window_actions<B, A>(
                 previous.blocked |= inner.blocked;
                 previous.text_input |= inner.text_input;
                 previous.control_input |= inner.control_input;
+                previous.first_field = previous.first_field.or(inner.first_field);
             }
             data.insert_temp(id, previous);
         } else {
@@ -925,9 +952,11 @@ impl ToolWindow {
         if let Some(pos) = self.pos {
             window = window.default_pos(pos);
         }
-        let shown = window.show(ctx, |ui| {
-            close = header(ui, &x, &self.title, &self.close_label, true);
-            egui::Frame::new().inner_margin(12).show(ui, add).inner
+        let shown = super::form::isolated(ctx, || {
+            window.show(ctx, |ui| {
+                close = header(ui, &x, &self.title, &self.close_label, true);
+                egui::Frame::new().inner_margin(12).show(ui, add).inner
+            })
         });
         if close {
             *open = false;
@@ -1290,6 +1319,9 @@ fn header(ui: &mut Ui, x: &Ctx, title: &str, close_label: &str, closable: bool) 
                 ui.painter()
                     .line_segment([m + egui::vec2(2.5, -2.5), m + egui::vec2(-2.5, 2.5)], s);
             }
+            if response.has_focus() {
+                crate::paint::ring(ui.painter(), &x.paint(), dot, CornerRadius::same(7));
+            }
             response.on_hover_text(close_label).clicked()
         }
         _ => {
@@ -1532,7 +1564,7 @@ impl TitleBar {
             ui,
             rect,
             ui.scope_id().with("egui_native_look-title-bar"),
-            Sense::click_and_drag(),
+            Sense::CLICK | Sense::DRAG,
         );
         if drag.drag_started_by(egui::PointerButton::Primary) {
             start_window_move(ui.ctx());
@@ -1580,7 +1612,7 @@ impl TitleBar {
                     ui,
                     r,
                     ui.scope_id().with(("window-button", slot as i32)),
-                    Sense::click(),
+                    Sense::CLICK,
                 );
                 let close = what == WindowAction::Close;
                 let label = &self.labels[2 - slot as usize];
@@ -1691,7 +1723,7 @@ impl TitleBar {
                     Rect::from_center_size(r.center(), super::target_size(ui, r.size()))
                         .intersect(rect),
                     ui.scope_id().with("window-close"),
-                    Sense::click(),
+                    Sense::CLICK,
                 );
                 let label = &self.labels[2];
                 response.widget_info(|| {
@@ -1772,7 +1804,7 @@ impl TitleBar {
                 ui,
                 target,
                 ui.scope_id().with(("header-bar-button", label)),
-                Sense::click(),
+                Sense::CLICK,
             );
             let label = &self.labels[label];
             response.widget_info(|| {

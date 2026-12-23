@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Keep a `NumberField`'s value when the focus only visits it: the GTK field, and integers above 2^53 in every look, no longer read the rounded text back. Keep integers inside fractional ranges, let Escape leave the field before it closes a dialog, and take a text value from assistive technology.
+- Cut and paste at the selection from the context menu of a field with `select_all_on_focus`.
+- Leave the model alone when a `ColorWell` opens or a `Slider` with `SliderClamping::Edits` shows its value. Count every key press of a slow frame in sliders, tabs, drop-downs and lists, never step a logarithmic slider backwards, put accessible values on a step, and draw macOS's step marks where the knob stops.
+- Show a toast asked for while the app slept, and repaint for toasts and Apple's spinner only when they change.
+- Show drop-down items whole when the button is narrower, accept a space in a drop-down's type-ahead search, and lay out the items of a closed drop-down with a set width no more.
+- Take the title bar and its window buttons out of the Tab order, as systems do; they took an invisible focus, and Space closed the window. Show the focus on the macOS tool window's close button.
+- Keep a radio group with a disabled choice selected reachable from the keyboard, and Enter and the initial focus working in a dialog that contains `window_actions`.
+- Stack dialog buttons only when they do not fit, at full width, and put them back in a row when they do. Keep a dialog opened from a form row or another dialog's actions free of their label and button style. Settle a form with an overflowing row after one pass.
+- Read Cinnamon's dark mode and fonts named with a style ("Ubuntu Sans Medium"), keep the accent when a reading fails, and read it once per look rather than on each `set_theme`.
+- Use the palette's accent in every look with `Theme::accent(None)`, and the theme's accent in the plain look.
+- Centre `text` of several lines, cut a long `paint_button` label short inside the button, and complete the bold family on a later successful `install_fonts`.
 - Keep a window's active colours while the window manager moves or resizes it: GNOME takes the keyboard for the move, which winit reports as a loss of focus. Add `start_window_move` and `start_window_resize`, which `TitleBar` and the gallery use. Each window keeps its own state, and turning to another app right after a move makes the window inactive.
 - Round the gallery's Windows-look window by Windows 11's 8 points and outline it in a lighter gray, without the outline while maximised.
 - Show WinUI's restore symbol on the Windows `TitleBar` maximise button while the window is maximised, and round the close button's highlight by `TitleBar::corner_radius` in a rounded window.

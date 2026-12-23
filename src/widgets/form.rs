@@ -53,7 +53,8 @@ impl Form {
             .ctx()
             .data(|d| d.get_temp::<f32>(id))
             .unwrap_or((ui.available_width() * 0.4).max(60.0));
-        let label_width = label_width.min((ui.available_width() * 0.4).max(60.0));
+        let most = (ui.available_width() * 0.4).max(60.0);
+        let label_width = label_width.min(most);
         let background = boxed.then(|| ui.painter().add(egui::Shape::Noop));
         let (left, top) = (ui.cursor().left(), ui.cursor().top());
         let width = ui.available_width();
@@ -67,6 +68,7 @@ impl Form {
             id,
             boxed,
             label_width,
+            most,
             widest: 0.0,
             rows: 0,
         };
@@ -157,6 +159,8 @@ pub struct FormUi<'a> {
     id: egui::Id,
     boxed: bool,
     label_width: f32,
+    /// Two fifths of the form as it began; a wide control must not raise it.
+    most: f32,
     widest: f32,
     rows: usize,
 }
@@ -346,7 +350,7 @@ impl FormUi<'_> {
         }
         // The label column takes at most two fifths of the form; a longer label is cut short,
         // whole under the pointer.
-        let most = (self.ui.available_width() * 0.4).max(60.0);
+        let most = self.most;
         self.widest = self.widest.max(text_width.min(most));
         let label_width = self.label_width.max(text_width).min(most);
         let right = matches!(x.look, Look::Mac | Look::Plain);
@@ -385,6 +389,30 @@ fn boxed_row_id() -> egui::Id {
 pub(super) fn in_boxed_row(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(boxed_row_id()))
         .unwrap_or(false)
+}
+
+/// Runs `add`, a window laid out from inside a form row or a dialog's actions, without
+/// what those set for their own controls.
+pub(super) fn isolated<R>(ctx: &egui::Context, add: impl FnOnce() -> R) -> R {
+    let actions = super::window::dialog_actions_id();
+    let saved = ctx.data_mut(|d| {
+        let saved = (
+            d.get_temp::<Option<String>>(row_label_id()).flatten(),
+            d.get_temp::<bool>(boxed_row_id()).unwrap_or(false),
+            d.get_temp::<bool>(actions).unwrap_or(false),
+        );
+        d.insert_temp(row_label_id(), None::<String>);
+        d.insert_temp(boxed_row_id(), false);
+        d.insert_temp(actions, false);
+        saved
+    });
+    let result = add();
+    ctx.data_mut(|d| {
+        d.insert_temp(row_label_id(), saved.0);
+        d.insert_temp(boxed_row_id(), saved.1);
+        d.insert_temp(actions, saved.2);
+    });
+    result
 }
 
 fn row_label_id() -> egui::Id {

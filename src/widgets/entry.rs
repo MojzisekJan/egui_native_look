@@ -273,7 +273,7 @@ impl TextField<'_> {
         let mut touch_response = None;
         let mut response = if separate_touch_slot {
             let (_, slot) = ui.allocate_space(super::target_size(ui, egui::vec2(width, height)));
-            let padding = ui.interact(slot, id.with("touch-slot"), egui::Sense::click());
+            let padding = ui.interact(slot, id.with("touch-slot"), egui::Sense::CLICK);
             let visual = Rect::from_center_size(slot.center(), egui::vec2(width, height));
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
@@ -464,6 +464,8 @@ fn edit_menu(ui: &Ui, x: &Ctx, response: &Response, text: &str, password: bool) 
                 state.store(ui.ctx(), response.id);
             }
             if restore.is_some() || command.is_some() {
+                // The field had the focus before the menu; do not select all on its return.
+                ui.data_mut(|data| data.insert_temp(response.id.with("select-on-focus"), true));
                 ui.memory_mut(|memory| memory.request_focus(response.id));
             }
             if let Some(command) = command {
@@ -476,7 +478,7 @@ fn edit_menu(ui: &Ui, x: &Ctx, response: &Response, text: &str, password: bool) 
 /// macOS and iOS, a cross elsewhere. Returns whether it was clicked.
 fn clear_button(ui: &mut Ui, x: &Ctx, slot: Rect, id: egui::Id, label: &str) -> bool {
     let c = &x.c;
-    let response = super::click_response(ui, super::interact(ui, slot, id, Sense::click()));
+    let response = super::click_response(ui, super::interact(ui, slot, id, Sense::CLICK));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
     let m = egui::pos2(slot.right() - 13.0, slot.center().y);
     let colour = if response.hovered() { c.fg } else { c.dim };
@@ -1183,6 +1185,12 @@ impl<T: egui::emath::Numeric> NumberField<'_, T> {
         } = self;
         let name = super::form::accessible_name(ui, &label);
         let (lo, hi) = (lo.min(hi), lo.max(hi));
+        // The conversion to an integer truncates, so the bounds must be whole themselves.
+        let (lo, hi) = if T::INTEGRAL && lo.ceil() <= hi.floor() {
+            (lo.ceil(), hi.floor())
+        } else {
+            (lo, hi)
+        };
         if clamp_existing && value.to_f64().is_nan() {
             *value = T::from_f64(lo);
         }
@@ -1332,6 +1340,9 @@ impl<T: egui::emath::Numeric> NumberField<'_, T> {
                                 response.mark_changed();
                             }
                             return response;
+                        }
+                        if ui.memory(|memory| memory.has_focus(id)) {
+                            super::window::dialog_text_input(ui, false);
                         }
                         let drag = egui::DragValue::new(&mut shown)
                             .speed(speed.filter(|speed| speed.is_finite()).unwrap_or(step))
@@ -1523,6 +1534,8 @@ pub(super) fn gtk_number<T: egui::emath::Numeric>(
                     .unwrap_or(value)
             })
     };
+    // The display may round the value; text left as it was shown must not replace it.
+    let edited = |text: &str, value: T| (text != render(value)).then(|| parse(text)).flatten();
     // A commit ends active composition, but keys in that frame still belong to the IME.
     let composing = prepare_text_input(ui, id)
         || ui.input(|input| {
@@ -1566,9 +1579,12 @@ pub(super) fn gtk_number<T: egui::emath::Numeric>(
                     .is_some_and(|pos| !ui.available_rect_before_wrap().contains(pos))
         });
     // Commit before a step or a focus transfer; incomplete text never changes the model.
+    let abandoned = x.look != Look::Gtk && ui.input(|input| input.key_pressed(egui::Key::Escape));
     if ui.is_enabled() && !composing && (stepping || outside || (was_focused && !focused)) {
-        if let Some(parsed) = parse(&text) {
-            *value = parsed;
+        if !abandoned {
+            if let Some(parsed) = edited(&text, *value) {
+                *value = parsed;
+            }
         }
         text = render(*value);
     }
@@ -1608,7 +1624,7 @@ pub(super) fn gtk_number<T: egui::emath::Numeric>(
         .event_filter(egui::EventFilter {
             horizontal_arrows: true,
             vertical_arrows: true,
-            escape: true,
+            escape: composing || x.look == Look::Gtk,
             ..Default::default()
         });
     let editor = if spin_row {
@@ -1618,7 +1634,7 @@ pub(super) fn gtk_number<T: egui::emath::Numeric>(
     };
     let mut response = show_text_editor(ui, editor, id, composing);
     if ui.is_enabled() && !composing && (enter || response.lost_focus()) {
-        if let Some(parsed) = parse(&text) {
+        if let Some(parsed) = edited(&text, *value) {
             *value = parsed;
         }
         text = render(*value);
@@ -1629,7 +1645,7 @@ pub(super) fn gtk_number<T: egui::emath::Numeric>(
         super::gtk_wheel(ui, &response)
     };
     if wheel != 0.0 {
-        if let Some(parsed) = parse(&text) {
+        if let Some(parsed) = edited(&text, *value) {
             *value = parsed;
         }
         *value = numeric::stepped(*value, step, wheel, exact)
@@ -1754,6 +1770,13 @@ fn number_input<T: egui::emath::Numeric>(
                         Some(egui::accesskit::ActionData::Value(text)) if exact.is_some() => {
                             if let Ok(value) = text.trim().parse() {
                                 commands.push(NumberKey::SetInteger(value));
+                            }
+                        }
+                        Some(egui::accesskit::ActionData::Value(text)) => {
+                            if let Some(value) =
+                                text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+                            {
+                                commands.push(NumberKey::Set(value));
                             }
                         }
                         _ => {}

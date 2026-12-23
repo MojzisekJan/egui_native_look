@@ -1269,7 +1269,12 @@ impl<'a, T: PartialEq + Clone> RadioGroup<'a, T> {
         let (inner, options) = scope.inner;
         let mut response = scope.response;
         ui.data_mut(|data| {
-            data.insert_temp(id, options.iter().any(|option| option.value == *current))
+            data.insert_temp(
+                id,
+                options
+                    .iter()
+                    .any(|option| option.enabled && option.value == *current),
+            )
         });
         let focused = ui.memory(|memory| memory.focused());
         if let Some(at) = options.iter().position(|option| Some(option.id) == focused) {
