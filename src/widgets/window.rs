@@ -1358,8 +1358,13 @@ struct WindowGrab {
     unfocused: bool,
 }
 
-fn window_grab_id() -> egui::Id {
-    egui::Id::unique("egui_native_look::WindowGrab")
+/// How soon after a move or resize starts the window manager takes the keyboard for it. A
+/// later loss of focus is the user turning to another window.
+const GRAB_TAKES_FOCUS_WITHIN: f64 = 0.5;
+
+/// Each viewport has its own grab, so moving one window leaves the others inactive.
+fn window_grab_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique("egui_native_look::WindowGrab").with(ctx.viewport_id())
 }
 
 /// Asks the window manager to move the window with the pointer, as a drag on a title bar
@@ -1380,9 +1385,10 @@ pub fn start_window_resize(ctx: &egui::Context, direction: egui::viewport::Resiz
 
 fn begin_window_grab(ctx: &egui::Context) {
     let since = ctx.input(|i| i.time);
+    let id = window_grab_id(ctx);
     ctx.data_mut(|d| {
         d.insert_temp(
-            window_grab_id(),
+            id,
             WindowGrab {
                 since,
                 unfocused: false,
@@ -1392,19 +1398,20 @@ fn begin_window_grab(ctx: &egui::Context) {
 }
 
 /// Whether the window counts as active: focused, or out of focus only while the window
-/// manager moves or resizes it. The grab ends when the focus comes back, or after a second
-/// in which the focus never left, where the system keeps it during a move.
+/// manager moves or resizes it. The grab ends when the focus comes back, or when the focus
+/// has not left within [`GRAB_TAKES_FOCUS_WITHIN`], where the system keeps it during a move.
 pub(crate) fn window_active(ctx: &egui::Context) -> bool {
     let (focused, now) = ctx.input(|i| (i.focused, i.time));
-    let id = window_grab_id();
+    let id = window_grab_id(ctx);
     let Some(mut grab) = ctx.data(|d| d.get_temp::<WindowGrab>(id)) else {
         return focused;
     };
-    if focused {
-        if grab.unfocused || now - grab.since > 1.0 {
-            ctx.data_mut(|d| d.remove::<WindowGrab>(id));
-        }
-    } else if !grab.unfocused {
+    let expired = !grab.unfocused && now - grab.since > GRAB_TAKES_FOCUS_WITHIN;
+    if expired || (focused && grab.unfocused) {
+        ctx.data_mut(|d| d.remove::<WindowGrab>(id));
+        return focused;
+    }
+    if !focused && !grab.unfocused {
         grab.unfocused = true;
         ctx.data_mut(|d| d.insert_temp(id, grab));
     }

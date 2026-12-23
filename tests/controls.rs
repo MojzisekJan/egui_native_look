@@ -2769,7 +2769,7 @@ fn moving_the_window_keeps_it_active_until_the_focus_returns() {
             !run(vec![], false),
             "{chosen}: active after losing the focus"
         );
-        // A move that never takes the focus ends within a second.
+        // A move that never takes the focus is soon over.
         run(vec![], true);
         drag(&run);
         for _ in 0..12 {
@@ -2780,6 +2780,70 @@ fn moving_the_window_keeps_it_active_until_the_focus_returns() {
             "{chosen}: a stale move kept the window active"
         );
     }
+}
+
+/// Runs one frame of `viewport`, starting a move in it if `start`, and tells whether its
+/// colours are the active ones.
+fn active_in_frame(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    time: f64,
+    focused: bool,
+    start: bool,
+) -> bool {
+    let mut input = egui::RawInput {
+        viewport_id: viewport,
+        time: Some(time),
+        focused,
+        ..Default::default()
+    };
+    input.viewports.insert(viewport, Default::default());
+    let mut active = false;
+    let mut output = ctx.run_ui(input, |ui| {
+        if start {
+            look::start_window_move(ui.ctx());
+        }
+        active = look::colors(ui.ctx()).active;
+    });
+    output.textures_delta.clear();
+    active
+}
+
+/// Where the system leaves the keyboard with a moved window, turning to another app right
+/// after a move makes the window inactive, with or without a frame in between.
+#[test]
+fn switching_apps_right_after_a_move_makes_the_window_inactive() {
+    for frame_between in [false, true] {
+        let ctx = context(look::Look::Windows, true);
+        let root = egui::ViewportId::ROOT;
+        assert!(active_in_frame(&ctx, root, 0.0, true, true));
+        if frame_between {
+            assert!(active_in_frame(&ctx, root, 0.4, true, false));
+        }
+        assert!(!active_in_frame(&ctx, root, 0.8, false, false));
+        assert!(!active_in_frame(&ctx, root, 60.0, false, false));
+    }
+}
+
+#[test]
+fn moving_one_window_leaves_another_inactive() {
+    let ctx = context(look::Look::Gtk, true);
+    let other = egui::ViewportId::from_hash_of("other");
+    assert!(active_in_frame(
+        &ctx,
+        egui::ViewportId::ROOT,
+        0.0,
+        true,
+        true
+    ));
+    assert!(!active_in_frame(&ctx, other, 0.1, false, false));
+    assert!(active_in_frame(
+        &ctx,
+        egui::ViewportId::ROOT,
+        0.2,
+        false,
+        false
+    ));
 }
 
 #[test]
