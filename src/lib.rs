@@ -786,6 +786,9 @@ fn restyle(ctx: &egui::Context, theme: &Theme) {
 /// Keeps `theme` in `ctx` for the controls, reading the system's accent unless the theme
 /// sets one, and leaves egui's style alone: for an app that styles egui itself, or that
 /// changes the theme's sizes later. Returns the theme as kept.
+///
+/// The first reading of the accent on Linux asks `gsettings` and waits for it, half a second
+/// at most; later calls with the same look keep the accent already read.
 pub fn set_theme(ctx: &egui::Context, theme: Theme) -> Theme {
     keep(ctx, theme, false)
 }
@@ -803,7 +806,15 @@ fn keep(ctx: &egui::Context, mut theme: Theme, styled: bool) -> Theme {
         AccentSource::Fixed
     };
     if system_accent {
-        theme.accent = system::system_accent(theme.look);
+        // Reading takes a process on GNOME, so an accent already read for this look stays;
+        // `follow_system` keeps it up to date.
+        let kept = ctx
+            .data(|d| d.get_temp::<std::sync::Arc<Resolved>>(resolved_id()))
+            .filter(|kept| kept.system_accent && kept.theme.look == theme.look);
+        theme.accent = match kept {
+            Some(kept) => kept.theme.accent,
+            None => system::system_accent(theme.look),
+        };
     }
     ctx.data_mut(|d| {
         d.insert_temp(
@@ -824,7 +835,7 @@ fn keep(ctx: &egui::Context, mut theme: Theme, styled: bool) -> Theme {
 /// A new accent (unless the app set its own) re-resolves the colours, restyles egui's
 /// widgets if [`install`] styled them, and asks for a repaint. A new scheme becomes egui's
 /// fallback, which egui shows while its theme preference is `System` and the backend does
-/// not report the system's theme (eframe on the desktop does, and wins). Without the
+/// not report the system's theme (eframe on macOS and Windows does, and wins). Without the
 /// `system` feature it does nothing.
 pub fn follow_system(ctx: &egui::Context) {
     system::follow(ctx);
@@ -916,7 +927,14 @@ pub fn install_fonts(fonts: &mut egui::FontDefinitions, look: Look) -> bool {
                 .insert(0, "egui_native_look-mono".into());
         }
     }
-    fonts.families.entry(bold_family()).or_insert(bold);
+    let family = fonts
+        .families
+        .entry(bold_family())
+        .or_insert_with(|| proportional.clone());
+    // Only the stand-in gives way: a family the app registered itself stays.
+    if *family == proportional {
+        *family = bold;
+    }
     found
 }
 

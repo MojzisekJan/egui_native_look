@@ -23,6 +23,8 @@ fn theme(chosen: look::Look) -> look::Theme {
         look::Look::Windows => [0x60cdff, 0x005fb8],
         look::Look::Gtk => [0x3584e4, 0x3584e4],
         look::Look::Material => [0xd0bcff, 0x6750a4],
+        // The app's own palette.
+        look::Look::Plain => return theme,
         _ => [0x0a84ff, 0x007aff],
     });
     theme

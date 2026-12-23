@@ -45,7 +45,7 @@ pub fn text(
 ) -> Rect {
     let galley = painter.layout_no_wrap(text.to_string(), font, color);
     let mut rect = anchor.anchor_size(pos, galley.size());
-    if anchor.y() == egui::Align::Center {
+    if anchor.y() == egui::Align::Center && galley.rows.len() == 1 {
         rect = rect.translate(egui::vec2(
             0.0,
             galley_top(painter.ctx(), &galley, pos.y) - rect.top(),

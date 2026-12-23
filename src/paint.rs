@@ -472,7 +472,11 @@ pub(crate) fn button(
         c.fg
     };
     if !label.is_empty() {
-        let galley = painter.layout(label.to_string(), font, color, rect.width() - 8.0);
+        let width = (rect.width() - 8.0).max(0.0);
+        let mut job = egui::text::LayoutJob::simple(label.to_string(), font, color, width);
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.ctx().fonts_mut(|f| f.layout_job(job));
         let top = galley_top(painter.ctx(), &galley, rect.center().y);
         painter.galley(
             egui::pos2(rect.center().x - galley.size().x / 2.0, top),

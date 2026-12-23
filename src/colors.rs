@@ -107,13 +107,13 @@ impl Colors {
         let system_accent = theme.accent.map(|[d, l]| rgb(if dark { d } else { l }));
         let accent = match look {
             // WinUI's default blue, Light 2 on the dark scheme and Dark 1 on the light.
-            Look::Windows => system_accent.unwrap_or(rgb(if dark { 0x60cdff } else { 0x005fb8 })),
+            Look::Windows => system_accent.unwrap_or(p.accent),
             Look::Gtk => system_accent.unwrap_or(p.accent),
             // iOS 26's systemBlue; Material 3's baseline primary.
-            Look::Ios => system_accent.unwrap_or(rgb(if dark { 0x0091ff } else { 0x0088ff })),
-            Look::Material => system_accent.unwrap_or(rgb(if dark { 0xd0bcff } else { 0x6750a4 })),
+            Look::Ios => system_accent.unwrap_or(p.accent),
+            Look::Material => system_accent.unwrap_or(p.accent),
             Look::Mac => system_accent.unwrap_or(p.accent),
-            Look::Plain => p.accent,
+            Look::Plain => system_accent.unwrap_or(p.accent),
         };
         let accent_hover = match look {
             // WinUI shows the accent at 90 % under the pointer.
@@ -121,7 +121,7 @@ impl Colors {
             Look::Gtk | Look::Ios => lighten(accent, 0.1),
             // Material lays its 8 % state layer in the primary's text colour.
             Look::Material => lerp_color(accent, on(accent, look), 0.08),
-            Look::Mac if system_accent.is_some() => lighten(accent, 0.15),
+            Look::Mac | Look::Plain if system_accent.is_some() => lighten(accent, 0.15),
             _ => p.accent_hover,
         };
         let colors = Colors {

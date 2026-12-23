@@ -129,12 +129,12 @@ fn cheap_read() -> bool {
     cheap
 }
 
-/// Takes what a read found, unless the theme's look changed while it was read.
+/// Takes what a read found: the scheme always, the accent unless the theme's look changed
+/// while it was read. A failed or timed-out accent query keeps the last known accent.
 fn apply(ctx: &egui::Context, found: Found) {
-    if crate::look(ctx) != found.look {
-        return;
+    if found.accent.is_some() && crate::look(ctx) == found.look {
+        crate::take_system_accent(ctx, found.accent);
     }
-    crate::take_system_accent(ctx, found.accent);
     if let Some(scheme) = found.scheme {
         if ctx.options(|o| o.fallback_theme) != scheme {
             ctx.options_mut(|o| o.fallback_theme = scheme);
@@ -523,13 +523,16 @@ mod gnome {
     /// Adwaita or Cantarell fonts when the settings are unavailable.
     pub fn fonts() -> Option<super::SystemFonts> {
         if let Some((family, _)) = desktop_setting("font-name").and_then(|s| parse_font(&s)) {
+            let family = installed_family(family);
             if let (Some(regular), Some(semibold)) = (
                 matched_font(&family, "regular", 400.0),
                 matched_font(&family, "bold", 700.0),
             ) {
                 let mono = desktop_setting("monospace-font-name")
                     .and_then(|s| parse_font(&s))
-                    .and_then(|(family, _)| matched_font(&family, "regular", 400.0));
+                    .and_then(|(family, _)| {
+                        matched_font(&installed_family(family), "regular", 400.0)
+                    });
                 return Some(super::SystemFonts {
                     regular,
                     semibold,
@@ -579,11 +582,15 @@ mod gnome {
         })
     }
 
-    fn desktop_setting(key: &str) -> Option<String> {
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+    fn cinnamon() -> bool {
+        std::env::var("XDG_CURRENT_DESKTOP")
             .unwrap_or_default()
-            .to_ascii_lowercase();
-        let schema = if desktop.contains("cinnamon") {
+            .to_ascii_lowercase()
+            .contains("cinnamon")
+    }
+
+    fn desktop_setting(key: &str) -> Option<String> {
+        let schema = if cinnamon() {
             "org.cinnamon.desktop.interface"
         } else {
             "org.gnome.desktop.interface"
@@ -604,6 +611,55 @@ mod gnome {
         let size = if pixels { size } else { size * 96.0 / 72.0 };
         (!family.trim().is_empty() && size.is_finite() && size > 0.0 && size <= 256.0)
             .then(|| (family.trim().to_owned(), size))
+    }
+
+    /// Pango puts style words after the family ("Ubuntu Sans Medium"); drop them until
+    /// Fontconfig knows the name, so families whose own name ends in one still match.
+    fn installed_family(mut family: String) -> String {
+        const STYLES: &[&str] = &[
+            "thin",
+            "ultra-light",
+            "extra-light",
+            "light",
+            "semi-light",
+            "demi-light",
+            "book",
+            "regular",
+            "normal",
+            "medium",
+            "semi-bold",
+            "demi-bold",
+            "bold",
+            "ultra-bold",
+            "extra-bold",
+            "heavy",
+            "black",
+            "italic",
+            "oblique",
+            "condensed",
+            "semi-condensed",
+            "expanded",
+            "semi-expanded",
+        ];
+        loop {
+            let found =
+                super::process::query("fc-match", &["--format=%{family}", "--", family.as_str()]);
+            let known = found.is_some_and(|names| {
+                String::from_utf8_lossy(&names)
+                    .split(',')
+                    .any(|name| name.eq_ignore_ascii_case(&family))
+            });
+            let stem = family.rsplit_once(' ').filter(|(_, word)| {
+                let word = word.to_ascii_lowercase();
+                STYLES
+                    .iter()
+                    .any(|s| *s == word || s.replace('-', "") == word)
+            });
+            match stem {
+                Some((stem, _)) if !known => family = stem.trim_end().to_owned(),
+                _ => return family,
+            }
+        }
     }
 
     fn matched_font(family: &str, weight: &str, numeric_weight: f32) -> Option<FontData> {
@@ -757,10 +813,12 @@ mod gnome {
     /// GNOME's style (`org.gnome.desktop.interface color-scheme`): dark when it prefers
     /// dark.
     pub fn scheme() -> Option<egui::Theme> {
-        let out = super::process::query(
-            "gsettings",
-            &["get", "org.gnome.desktop.interface", "color-scheme"],
-        )?;
+        let read = |schema| super::process::query("gsettings", &["get", schema, "color-scheme"]);
+        // Cinnamon keeps its choice in the portal's schema and leaves GNOME's at 'default'.
+        let out = cinnamon()
+            .then(|| read("org.x.apps.portal"))
+            .flatten()
+            .or_else(|| read("org.gnome.desktop.interface"))?;
         Some(if String::from_utf8_lossy(&out).contains("dark") {
             egui::Theme::Dark
         } else {
